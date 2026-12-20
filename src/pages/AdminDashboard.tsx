@@ -1,0 +1,1378 @@
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import {
+  LayoutDashboard,
+  Package,
+  FolderTree,
+  Sparkles,
+  ClipboardCheck,
+  ShoppingCart,
+  Users,
+  Download,
+  Tag,
+  Workflow,
+  Mail,
+  LifeBuoy,
+  Shield,
+  Sliders,
+  FileSearch,
+  Play,
+  FileDown,
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Menu,
+  X,
+  ArrowLeft,
+  Moon,
+  Sun,
+  Globe,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { AppLink } from '../components/AppLink';
+import { AdminSeoManager } from '../components/AdminSeoManager';
+import { REVENUE_CHART_DATA, formatINR } from '../data/catalog';
+import type { ProductStatus, UserRole } from '../types/store';
+
+const AdminCharts = lazy(() => import('../components/AdminCharts'));
+
+type AdminSection =
+  | 'overview'
+  | 'products'
+  | 'categories'
+  | 'ai-studio'
+  | 'review-queue'
+  | 'orders'
+  | 'customers'
+  | 'downloads'
+  | 'coupons'
+  | 'automation'
+  | 'emails'
+  | 'support'
+  | 'seo'
+  | 'integrations'
+  | 'settings'
+  | 'audit';
+
+const STAFF_ROLES: UserRole[] = [
+  'super_admin',
+  'admin',
+  'product_editor',
+  'content_reviewer',
+  'marketing_manager',
+  'customer_support',
+  'finance_manager',
+];
+
+const ALL_SECTIONS: AdminSection[] = [
+  'overview',
+  'products',
+  'categories',
+  'ai-studio',
+  'review-queue',
+  'orders',
+  'customers',
+  'downloads',
+  'coupons',
+  'automation',
+  'emails',
+  'support',
+  'seo',
+  'integrations',
+  'settings',
+  'audit',
+];
+
+export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialSection = 'overview' }) => {
+  const {
+    session,
+    enterDemoAdminSession,
+    loginWithGoogle,
+    navigate,
+    darkMode,
+    toggleDarkMode,
+    products,
+    categories,
+    orders,
+    entitlements,
+    downloadLogs,
+    coupons,
+    automations,
+    emailTemplates,
+    emailLogs,
+    tickets,
+    reviewQueue,
+    auditLogs,
+    settings,
+    integrationStatus,
+    addProduct,
+    updateProductStatus,
+    addCategory,
+    toggleCategoryStatus,
+    addCoupon,
+    toggleCoupon,
+    processRefund,
+    resetEntitlementDownloads,
+    revokeEntitlement,
+    toggleAutomation,
+    runAutomationNow,
+    updateTicketStatus,
+    submitToReviewQueue,
+    updateReviewItem,
+    updateEmailTemplate,
+    updateSettings,
+    notify,
+  } = useStore();
+
+  const [section, setSection] = useState<AdminSection>(
+    (ALL_SECTIONS.includes(initialSection as AdminSection) ? initialSection : 'overview') as AdminSection
+  );
+
+  useEffect(() => {
+    const resolved = (ALL_SECTIONS.includes(initialSection as AdminSection) ? initialSection : 'overview') as AdminSection;
+    setSection(resolved);
+  }, [initialSection]);
+
+  const selectSection = (next: AdminSection) => {
+    setSection(next);
+    navigate({ page: 'admin', section: next });
+  };
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Product form
+  const [newTitle, setNewTitle] = useState('');
+  const [newCategoryId, setNewCategoryId] = useState('cat-tripura-gk');
+  const [newPriceRupees, setNewPriceRupees] = useState('99');
+  const [newPages, setNewPages] = useState('100');
+
+  // Category form
+  const [catName, setCatName] = useState('');
+
+  // Coupon form
+  const [couponCode, setCouponCode] = useState('');
+  const [couponValue, setCouponValue] = useState('15');
+  const [couponType, setCouponType] = useState<'percentage' | 'fixed'>('percentage');
+
+  // AI Product Studio
+  const [aiType, setAiType] = useState('mcq_set');
+  const [aiTopic, setAiTopic] = useState('Tripura Geography & Rivers');
+  const [aiSyllabus, setAiSyllabus] = useState('TPSC & JRBT Prelims syllabus');
+  const [aiLanguage, setAiLanguage] = useState<'English' | 'Bengali' | 'Hindi' | 'Kokborok'>('English');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiDraft, setAiDraft] = useState('');
+  const [aiDupes, setAiDupes] = useState(0);
+
+  // Email template editor
+  const [selectedTplId, setSelectedTplId] = useState(emailTemplates[0]?.id || '');
+
+  // Customer directory derived from actual order records
+  const customers = useMemo(() => {
+    const map = new Map<
+      string,
+      { email: string; name: string; state: string; orders: number; captured: number; spentPaise: number; lastOrder: string }
+    >();
+    orders.forEach((o) => {
+      const existing = map.get(o.userEmail);
+      const isCaptured = o.paymentStatus === 'captured';
+      if (!existing) {
+        map.set(o.userEmail, {
+          email: o.userEmail,
+          name: o.userName,
+          state: o.userState || 'India',
+          orders: 1,
+          captured: isCaptured ? 1 : 0,
+          spentPaise: isCaptured ? o.totalPaise : 0,
+          lastOrder: o.createdAt.slice(0, 10),
+        });
+      } else {
+        existing.orders += 1;
+        if (isCaptured) {
+          existing.captured += 1;
+          existing.spentPaise += o.totalPaise;
+        }
+        if (o.createdAt.slice(0, 10) > existing.lastOrder) {
+          existing.lastOrder = o.createdAt.slice(0, 10);
+        }
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => b.spentPaise - a.spentPaise);
+  }, [orders]);
+
+  // RBAC guard
+  const hasAdminAccess = Boolean(session && STAFF_ROLES.includes(session.role));
+
+  if (!hasAdminAccess) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center px-4 py-20 text-center">
+        <div className="w-full max-w-md border border-[#0B132B]/12 bg-white p-10 space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
+          <Lock className="mx-auto h-9 w-9 text-[#8C6D14] dark:text-[#D4AF37]" strokeWidth={1.6} />
+          <div>
+            <p className="text-xs font-medium tracking-[0.12em] text-[#8C6D14] dark:text-[#D4AF37]">
+              Restricted Access
+            </p>
+            <h1 className="font-editorial mt-1 text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+              Super Admin Console
+            </h1>
+          </div>
+          <p className="text-sm leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
+            Access is verified against your authenticated role before loading store controls, revenue ledgers, or private PDF storage settings.
+          </p>
+          <div className="flex flex-col gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={loginWithGoogle}
+              className="min-h-[44px] w-full bg-[#0B132B] px-5 py-2.5 text-sm font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]"
+            >
+              Sign in with Google
+            </button>
+            <button
+              type="button"
+              onClick={enterDemoAdminSession}
+              className="min-h-[44px] w-full border border-[#0B132B]/25 px-5 py-2.5 text-sm font-semibold text-[#0B132B] hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
+            >
+              Launch Demo Admin Preview
+            </button>
+            <AppLink
+              to={{ page: 'home' }}
+              className="pt-2 text-xs font-medium text-[#64748B] hover:text-[#0B132B] dark:hover:text-[#D4AF37]"
+            >
+              Return to Storefront
+            </AppLink>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const capturedOrders = orders.filter((o) => o.paymentStatus === 'captured');
+  const failedOrders = orders.filter((o) => o.paymentStatus === 'failed');
+  const refundedOrders = orders.filter((o) => o.paymentStatus === 'refunded');
+  const totalRevenuePaise = capturedOrders.reduce((s, o) => s + o.totalPaise, 0);
+  const estimatedFeesPaise = Math.round(totalRevenuePaise * 0.02);
+  const netRevenuePaise = totalRevenuePaise - estimatedFeesPaise;
+  const totalDownloads = entitlements.reduce((s, e) => s + e.downloadsUsed, 0);
+  const isDemo = (integrationStatus?.storeMode || 'demo') === 'demo';
+
+  const navItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'products', label: 'Products', icon: Package },
+    { id: 'categories', label: 'Categories', icon: FolderTree },
+    { id: 'ai-studio', label: 'AI Product Studio', icon: Sparkles },
+    { id: 'review-queue', label: 'Review Queue', icon: ClipboardCheck },
+    { id: 'orders', label: 'Orders & Refunds', icon: ShoppingCart },
+    { id: 'customers', label: 'Customers', icon: Users },
+    { id: 'downloads', label: 'PDF Files & Downloads', icon: Download },
+    { id: 'coupons', label: 'Coupons', icon: Tag },
+    { id: 'automation', label: 'Automation & Quotas', icon: Workflow },
+    { id: 'emails', label: 'Email System', icon: Mail },
+    { id: 'support', label: 'Support Tickets', icon: LifeBuoy },
+    { id: 'seo', label: 'SEO Manager', icon: Globe },
+    { id: 'integrations', label: 'Integrations & Health', icon: Shield },
+    { id: 'settings', label: 'Settings', icon: Sliders },
+    { id: 'audit', label: 'Security & Audit Logs', icon: FileSearch },
+  ];
+
+  const handleGenerateAi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAiLoading(true);
+    setAiDraft('');
+    try {
+      const res = await fetch('/api/ai/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contentType: aiType,
+          topic: aiTopic.trim(),
+          syllabus: aiSyllabus.trim(),
+          language: aiLanguage,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.draft) {
+        setAiDraft(data.draft);
+        setAiDupes(data.duplicateWarnings || 0);
+        notify('AI draft generated via Gemini (held for human review).', 'success');
+      } else {
+        notify(data.error || 'AI generation failed.', 'error');
+      }
+    } catch {
+      notify('Unable to reach server AI endpoint.', 'error');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleDownloadDraftPdf = async () => {
+    if (!aiDraft) return;
+    try {
+      const res = await fetch('/api/pdf/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: aiTopic || 'NEToday Draft Edition',
+          category: 'AI Studio Draft',
+          content: aiDraft,
+        }),
+      });
+      if (!res.ok) {
+        notify('Could not generate PDF preview.', 'error');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'netoday-draft-preview.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify('Draft A4 PDF preview downloaded.', 'success');
+    } catch {
+      notify('PDF generation error.', 'error');
+    }
+  };
+
+  const activeLabel = navItems.find((n) => n.id === section)?.label || 'Overview';
+
+  const SidebarContent = (compact: boolean) => (
+    <div className="flex h-full flex-col bg-[#0B132B] text-[#E6DFCE]">
+      <div className="flex h-16 items-center justify-between border-b border-white/10 px-4">
+        {!compact && (
+          <AppLink
+            to={{ page: 'home' }}
+            className="font-editorial truncate text-lg font-semibold text-[#FAF9F6]"
+          >
+            NEToday Admin
+          </AppLink>
+        )}
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed((v) => !v)}
+          aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="hidden lg:flex h-8 w-8 items-center justify-center text-[#94A3B8] transition-colors hover:text-[#D4AF37]"
+        >
+          {compact ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-label="Close navigation"
+          className="lg:hidden flex h-8 w-8 items-center justify-center text-[#94A3B8] hover:text-[#D4AF37]"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-2 py-4 space-y-0.5 subtle-scroll" aria-label="Admin sections">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              title={compact ? item.label : undefined}
+              onClick={() => {
+                selectSection(item.id);
+                setMobileMenuOpen(false);
+              }}
+              className={`group flex w-full items-center gap-3 px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[#162440] text-[#D4AF37]'
+                  : 'text-[#CBD5E1] hover:bg-white/5 hover:text-[#FAF9F6]'
+              } ${compact ? 'justify-center' : ''}`}
+            >
+              <Icon
+                className={`h-4 w-4 shrink-0 ${active ? 'text-[#D4AF37]' : 'text-[#94A3B8] group-hover:text-[#D4AF37]'}`}
+                strokeWidth={active ? 2 : 1.75}
+              />
+              {!compact && <span className="truncate">{item.label}</span>}
+              {!compact && active && (
+                <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4AF37]" aria-hidden="true" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="border-t border-white/10 p-3 space-y-2">
+        {!compact && (
+          <div className="px-2 pb-1">
+            <p className="truncate text-xs font-medium text-[#FAF9F6]">{session?.email}</p>
+            <p className="text-[11px] capitalize text-[#D4AF37]">{session?.role.replace('_', ' ')}</p>
+          </div>
+        )}
+        <AppLink
+          to={{ page: 'home' }}
+          className={`flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:bg-white/5 hover:text-[#D4AF37] ${
+            compact ? 'justify-center' : ''
+          }`}
+        >
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          {!compact && <span>Back to Store</span>}
+        </AppLink>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[#FAF9F6] text-[#0B132B] dark:bg-[#070D1F] dark:text-[#F4F2EC]">
+      {/* Desktop Collapsible Midnight Navy Sidebar */}
+      <aside
+        className={`hidden lg:block shrink-0 border-r border-white/10 transition-[width] duration-200 sticky top-0 h-screen ${
+          sidebarCollapsed ? 'w-16' : 'w-64'
+        }`}
+      >
+        {SidebarContent(sidebarCollapsed)}
+      </aside>
+
+      {/* Mobile Drawer Sidebar */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
+          <div className="fixed inset-0 bg-[#0B132B]/60 backdrop-blur-[2px]" onClick={() => setMobileMenuOpen(false)} />
+          <div className="relative z-10 h-full w-64">{SidebarContent(false)}</div>
+        </div>
+      )}
+
+      {/* Workspace Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Utility Header */}
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[#0B132B]/10 bg-[#FAF9F6]/95 px-4 backdrop-blur-md sm:px-6 lg:px-8 dark:border-white/10 dark:bg-[#070D1F]/95">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open admin menu"
+              className="lg:hidden flex h-9 w-9 items-center justify-center text-[#0B132B] dark:text-[#FAF9F6]"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <p className="truncate text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                Super Admin / {activeLabel}
+              </p>
+              <h1 className="font-editorial truncate text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                {activeLabel}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden sm:inline text-xs font-medium text-[#8C6D14] dark:text-[#D4AF37] whitespace-nowrap">
+              {isDemo ? 'Sample Data (Demo Mode)' : 'Live Production Mode'}
+            </span>
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              aria-label="Toggle theme"
+              className="flex h-9 w-9 items-center justify-center border border-[#0B132B]/15 text-[#0B132B] hover:border-[#D4AF37] dark:border-white/15 dark:text-[#FAF9F6]"
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1400px] flex-1 p-4 sm:p-6 lg:p-8 space-y-6">
+          {/* OVERVIEW */}
+          {section === 'overview' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                {[
+                  { label: isDemo ? 'Revenue (Sample Data)' : 'Total Revenue', val: formatINR(totalRevenuePaise) },
+                  { label: 'Est. Razorpay Fees (~2%)', val: formatINR(estimatedFeesPaise) },
+                  { label: 'Est. Net Revenue', val: formatINR(netRevenuePaise) },
+                  { label: 'Captured / Failed Orders', val: `${capturedOrders.length} / ${failedOrders.length}` },
+                  { label: 'Catalogue Editions', val: `${products.length}` },
+                  { label: 'Total PDF Downloads', val: `${totalDownloads}` },
+                  { label: 'Pending Reviews', val: `${reviewQueue.filter((r) => r.status === 'under_review').length}` },
+                  { label: 'Refunds Processed', val: `${refundedOrders.length}` },
+                ].map((m) => (
+                  <div
+                    key={m.label}
+                    className="border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]"
+                  >
+                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">{m.label}</p>
+                    <p className="font-editorial mt-2 text-2xl font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">
+                      {m.val}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <Suspense
+                fallback={
+                  <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12">
+                    <div className="skeleton h-64 border border-[#0B132B]/10 bg-white/70 lg:col-span-8 dark:border-white/10 dark:bg-[#0E1833]/50" />
+                    <div className="skeleton h-64 border border-[#0B132B]/10 bg-white/70 lg:col-span-4 dark:border-white/10 dark:bg-[#0E1833]/50" />
+                  </div>
+                }
+              >
+                <AdminCharts data={REVENUE_CHART_DATA} isDemo={isDemo} />
+              </Suspense>
+            </div>
+          )}
+
+          {/* PRODUCTS */}
+          {section === 'products' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newTitle.trim()) return;
+                  const paise = Math.max(0, Math.round(Number(newPriceRupees) * 100));
+                  const slug = newTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+                  addProduct({
+                    id: `prod-${Date.now()}`,
+                    title: newTitle.trim(),
+                    slug,
+                    categoryId: newCategoryId,
+                    shortDescription: 'Draft edition created in admin console. Complete editorial review before publishing.',
+                    fullDescription: 'Draft product awaiting verification and private PDF upload.',
+                    regularPricePaise: paise,
+                    discountedPricePaise: paise,
+                    coverImage: '',
+                    coverTheme: 'navy',
+                    fileFormat: 'PDF (A4)',
+                    fileSize: 'Pending Upload',
+                    pages: Number(newPages) || 60,
+                    language: 'English',
+                    author: 'NEToday Editorial Team',
+                    version: '0.1-draft',
+                    lastUpdated: new Date().toISOString().slice(0, 10),
+                    tags: ['Draft'],
+                    seoTitle: `${newTitle.trim()} – NEToday Digital Store`,
+                    metaDescription: 'Draft digital study resource.',
+                    downloadLimit: 5,
+                    accessDurationDays: 365,
+                    featured: false,
+                    bestseller: false,
+                    isBundle: false,
+                    isFree: paise === 0,
+                    status: 'draft',
+                    tableOfContents: ['01. Draft Overview'],
+                    samplePreviewNote: 'Draft product — not visible to customers until published.',
+                  });
+                  setNewTitle('');
+                }}
+                className="grid grid-cols-1 gap-3 border border-[#0B132B]/10 bg-white p-5 sm:grid-cols-6 dark:border-white/10 dark:bg-[#0E1833]"
+              >
+                <input
+                  type="text"
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="New edition title"
+                  className="sm:col-span-2 border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                />
+                <select
+                  value={newCategoryId}
+                  onChange={(e) => setNewCategoryId(e.target.value)}
+                  className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                >
+                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <input
+                  type="number"
+                  min={0}
+                  value={newPriceRupees}
+                  onChange={(e) => setNewPriceRupees(e.target.value)}
+                  placeholder="INR"
+                  className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={newPages}
+                  onChange={(e) => setNewPages(e.target.value)}
+                  placeholder="Pages"
+                  className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
+                />
+                <button type="submit" className="bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]">
+                  Create Draft
+                </button>
+              </form>
+
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <table className="w-full min-w-[680px] text-left text-sm">
+                  <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Edition</th>
+                      <th className="px-4 py-3 font-medium">Format</th>
+                      <th className="px-4 py-3 text-right font-medium">Price</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {products.map((p) => (
+                      <tr key={p.id}>
+                        <td className="px-4 py-3 font-medium">{p.title}</td>
+                        <td className="px-4 py-3 text-xs text-[#64748B]">{p.fileFormat} · v{p.version}</td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                          {formatINR(p.isFree ? 0 : p.discountedPricePaise)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <select
+                            value={p.status}
+                            onChange={(e) => updateProductStatus(p.id, e.target.value as ProductStatus)}
+                            className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-1 text-xs capitalize dark:border-white/20 dark:bg-[#0B132B]"
+                          >
+                            <option value="draft">Draft</option>
+                            <option value="under_review">Under Review</option>
+                            <option value="approved">Approved</option>
+                            <option value="published">Published</option>
+                            <option value="archived">Archived</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* CATEGORIES */}
+          {section === 'categories' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!catName.trim()) return;
+                  const slug = catName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+                  addCategory({
+                    id: `cat-${Date.now()}`,
+                    name: catName.trim(),
+                    slug,
+                    description: 'Custom exam category configured by admin.',
+                    order: categories.length + 1,
+                    status: 'active',
+                  });
+                  setCatName('');
+                }}
+                className="flex gap-3"
+              >
+                <input
+                  type="text"
+                  value={catName}
+                  onChange={(e) => setCatName(e.target.value)}
+                  placeholder="Add new category (e.g., Tripura Police)"
+                  className="flex-1 border border-[#0B132B]/20 bg-white px-3.5 py-2.5 text-sm dark:border-white/20 dark:bg-[#0E1833]"
+                />
+                <button type="submit" className="bg-[#0B132B] px-5 py-2.5 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
+                  Add Category
+                </button>
+              </form>
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Name</th>
+                      <th className="px-4 py-3 font-medium">Slug</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
+                      <th className="px-4 py-3 text-right font-medium">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {categories.map((c) => (
+                      <tr key={c.id}>
+                        <td className="px-4 py-2.5 font-medium">{c.name}</td>
+                        <td className="px-4 py-2.5 font-mono text-xs text-[#64748B]">{c.slug}</td>
+                        <td className="px-4 py-2.5 capitalize text-xs">{c.status}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleCategoryStatus(c.id)}
+                            className="text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]"
+                          >
+                            {c.status === 'active' ? 'Disable' : 'Enable'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* AI PRODUCT STUDIO */}
+          {section === 'ai-studio' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={handleGenerateAi}
+                className="border border-[#0B132B]/10 bg-white p-6 space-y-4 dark:border-white/10 dark:bg-[#0E1833]"
+              >
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Powered by server-side Gemini API. Generated drafts enter the Review Queue for human fact-checking before publication.
+                </p>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium">Content Type</label>
+                    <select
+                      value={aiType}
+                      onChange={(e) => setAiType(e.target.value)}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                    >
+                      <option value="mcq_set">MCQ Question Set &amp; Explanations</option>
+                      <option value="ebook_outline">E-Book Outline</option>
+                      <option value="study_notes">Study Notes</option>
+                      <option value="exam_guide">Exam Preparation Guide</option>
+                      <option value="resume_template">Resume Template Outline</option>
+                      <option value="product_description">Product Description</option>
+                      <option value="seo_metadata">SEO Metadata</option>
+                      <option value="blog_article">Blog Article</option>
+                      <option value="social_caption">Social Media Caption</option>
+                      <option value="promo_email">Promotional Email Draft</option>
+                      <option value="cover_prompt">Cover Design Prompt</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium">Topic</label>
+                    <input
+                      type="text"
+                      required
+                      value={aiTopic}
+                      onChange={(e) => setAiTopic(e.target.value)}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium">Language</label>
+                    <select
+                      value={aiLanguage}
+                      onChange={(e) => setAiLanguage(e.target.value as typeof aiLanguage)}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                    >
+                      <option value="English">English</option>
+                      <option value="Bengali">Bengali</option>
+                      <option value="Hindi">Hindi</option>
+                      <option value="Kokborok">Kokborok</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium">Syllabus / Editorial Requirements</label>
+                  <textarea
+                    rows={2}
+                    value={aiSyllabus}
+                    onChange={(e) => setAiSyllabus(e.target.value)}
+                    className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={aiLoading}
+                  className="flex items-center gap-2 bg-[#0B132B] px-5 py-2.5 text-sm font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:opacity-60 dark:bg-[#D4AF37] dark:text-[#0B132B]"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>{aiLoading ? 'Generating draft...' : 'Generate Draft'}</span>
+                </button>
+              </form>
+
+              {aiDraft && (
+                <div className="border border-[#0B132B]/10 bg-white p-6 space-y-4 dark:border-white/10 dark:bg-[#0E1833]">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-sm font-semibold">
+                      Draft Output · Duplicate Warnings: {aiDupes}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadDraftPdf}
+                        className="flex items-center gap-1.5 border border-[#0B132B]/20 px-3.5 py-1.5 text-xs font-semibold hover:border-[#D4AF37] dark:border-white/20"
+                      >
+                        <FileDown className="h-3.5 w-3.5" />
+                        <span>Preview A4 PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          submitToReviewQueue({
+                            id: `rev-${Date.now()}`,
+                            productTitle: aiTopic,
+                            contentType: aiType.replace('_', ' '),
+                            generatedAt: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST',
+                            duplicateWarnings: aiDupes,
+                            status: 'under_review',
+                            sourceNote: 'Requires human verification of all factual claims before publication.',
+                            previewText: aiDraft.slice(0, 260) + '...',
+                          });
+                          selectSection('review-queue');
+                        }}
+                        className="bg-[#059669] px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Send to Review Queue
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="max-h-96 overflow-y-auto whitespace-pre-wrap border border-[#0B132B]/8 bg-[#FAF9F6] p-4 text-xs leading-relaxed dark:border-white/10 dark:bg-[#0B132B] subtle-scroll">
+                    {aiDraft}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* REVIEW QUEUE */}
+          {section === 'review-queue' && (
+            <div className="space-y-4">
+              {reviewQueue.map((item) => (
+                <div key={item.id} className="border border-[#0B132B]/10 bg-white p-5 space-y-3 dark:border-white/10 dark:bg-[#0E1833]">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-editorial text-lg font-semibold">{item.productTitle}</h3>
+                      <p className="text-xs text-[#64748B]">
+                        {item.contentType} · {item.generatedAt} · Status: {item.status.replace('_', ' ')}
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => updateReviewItem(item.id, 'approved')}
+                        className="bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateReviewItem(item.id, 'changes_requested')}
+                        className="border border-[#0B132B]/20 px-3.5 py-1.5 text-xs font-semibold dark:border-white/20"
+                      >
+                        Request Edits
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-xs text-[#8C6D14] dark:text-[#D4AF37]">{item.sourceNote}</p>
+                  <p className="text-sm text-[#64748B] dark:text-[#B0BBD0]">{item.previewText}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* ORDERS */}
+          {section === 'orders' && (
+            <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+              <table className="w-full min-w-[700px] text-left text-sm">
+                <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Order</th>
+                    <th className="px-4 py-3 font-medium">Customer</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 text-right font-medium">Amount</th>
+                    <th className="px-4 py-3 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                  {orders.map((o) => (
+                    <tr key={o.id}>
+                      <td className="px-4 py-3 font-mono text-xs">{o.id}</td>
+                      <td className="px-4 py-3 text-xs">{o.userName} · {o.userEmail}</td>
+                      <td className="px-4 py-3 capitalize text-xs">{o.paymentStatus}</td>
+                      <td className="px-4 py-3 text-right font-semibold tabular-nums">{formatINR(o.totalPaise)}</td>
+                      <td className="px-4 py-3 text-right">
+                        {o.paymentStatus === 'captured' && (
+                          <button
+                            type="button"
+                            onClick={() => processRefund(o.id)}
+                            className="text-xs font-medium text-rose-600 hover:underline"
+                          >
+                            Refund &amp; Revoke
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* CUSTOMERS */}
+          {section === 'customers' && (
+            <div className="space-y-4">
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Aggregated from active order records ({customers.length} unique reader{customers.length === 1 ? '' : 's'}). {isDemo ? 'Showing sample data in Demo Mode.' : ''}
+              </p>
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <table className="w-full min-w-[680px] text-left text-sm">
+                  <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Reader</th>
+                      <th className="px-4 py-3 font-medium">State</th>
+                      <th className="px-4 py-3 text-right font-medium">Orders</th>
+                      <th className="px-4 py-3 text-right font-medium">Total Spent</th>
+                      <th className="px-4 py-3 text-right font-medium">Last Order</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {customers.map((c) => (
+                      <tr key={c.email}>
+                        <td className="px-4 py-3">
+                          <p className="font-medium text-[#0B132B] dark:text-[#FAF9F6]">{c.name}</p>
+                          <p className="text-xs text-[#64748B]">{c.email}</p>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-[#64748B]">{c.state}</td>
+                        <td className="px-4 py-3 text-right text-xs tabular-nums">
+                          {c.captured} captured / {c.orders} total
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                          {formatINR(c.spentPaise)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs text-[#64748B]">
+                          {c.lastOrder}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* PDF FILES & DOWNLOADS */}
+          {section === 'downloads' && (
+            <div className="space-y-6">
+              <div className="border border-[#0B132B]/10 bg-white p-5 flex flex-wrap items-center justify-between gap-3 dark:border-white/10 dark:bg-[#0E1833]">
+                <div>
+                  <h2 className="text-sm font-semibold">Private Storage Bucket</h2>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    Supabase private bucket <span className="font-mono font-semibold text-[#0B132B] dark:text-[#D4AF37]">{integrationStatus?.privateBucket || 'paid-pdfs'}</span> · Short-lived signed URLs bypass Worker CPU limits.
+                  </p>
+                </div>
+                <span className="text-xs font-medium text-[#059669] dark:text-emerald-400">
+                  Direct Signed Delivery
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <table className="w-full min-w-[680px] text-left text-sm">
+                  <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Edition</th>
+                      <th className="px-4 py-3 font-medium">Order</th>
+                      <th className="px-4 py-3 font-medium tabular-nums">Used / Limit</th>
+                      <th className="px-4 py-3 text-right font-medium">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {entitlements.map((e) => (
+                      <tr key={e.id}>
+                        <td className="px-4 py-3 font-medium">{e.productTitle}</td>
+                        <td className="px-4 py-3 font-mono text-xs">{e.orderId}</td>
+                        <td className="px-4 py-3 tabular-nums text-xs">
+                          {e.downloadsUsed}/{e.downloadLimit} {e.revoked ? '(Revoked)' : ''}
+                        </td>
+                        <td className="px-4 py-3 text-right space-x-3">
+                          <button type="button" onClick={() => resetEntitlementDownloads(e.id)} className="text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]">
+                            Reset
+                          </button>
+                          {!e.revoked && (
+                            <button type="button" onClick={() => revokeEntitlement(e.id, 'Revoked by admin')} className="text-xs font-medium text-rose-600 hover:underline">
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+                <h3 className="text-sm font-semibold">Watermarked Download Logs ({downloadLogs.length})</h3>
+                <ul className="mt-3 divide-y divide-[#0B132B]/8 text-xs dark:divide-white/10">
+                  {downloadLogs.slice(0, 8).map((l) => (
+                    <li key={l.id} className="flex flex-wrap justify-between gap-2 py-2.5">
+                      <span>{l.productTitle}</span>
+                      <span className="font-mono text-[#64748B]">{l.watermarkRef} · TTL {l.tokenTtlMinutes}m</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {/* COUPONS */}
+          {section === 'coupons' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!couponCode.trim()) return;
+                  const val = Number(couponValue);
+                  addCoupon({
+                    code: couponCode.trim().toUpperCase(),
+                    type: couponType,
+                    value: couponType === 'fixed' ? val * 100 : val,
+                    minOrderPaise: 9900,
+                    maxUses: 200,
+                    usedCount: 0,
+                    perCustomerLimit: 1,
+                    firstOrderOnly: false,
+                    expiresAt: '2027-12-31',
+                    active: true,
+                    description: couponType === 'percentage' ? `${val}% off` : `Flat ₹${val} off`,
+                  });
+                  setCouponCode('');
+                }}
+                className="grid grid-cols-1 gap-3 sm:grid-cols-4"
+              >
+                <input
+                  type="text"
+                  placeholder="CODE (e.g. FEST20)"
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                  className="border border-[#0B132B]/20 bg-white px-3 py-2 text-sm font-mono dark:border-white/20 dark:bg-[#0E1833]"
+                />
+                <select
+                  value={couponType}
+                  onChange={(e) => setCouponType(e.target.value as 'percentage' | 'fixed')}
+                  className="border border-[#0B132B]/20 bg-white px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0E1833]"
+                >
+                  <option value="percentage">Percentage (%)</option>
+                  <option value="fixed">Fixed Amount (₹)</option>
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  value={couponValue}
+                  onChange={(e) => setCouponValue(e.target.value)}
+                  className="border border-[#0B132B]/20 bg-white px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0E1833]"
+                />
+                <button type="submit" className="bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
+                  Add Coupon
+                </button>
+              </form>
+              <div className="divide-y divide-[#0B132B]/8 border border-[#0B132B]/10 bg-white dark:divide-white/10 dark:border-white/10 dark:bg-[#0E1833]">
+                {coupons.map((c) => (
+                  <div key={c.code} className="flex items-center justify-between px-4 py-3.5 text-sm">
+                    <div>
+                      <p className="font-mono font-semibold">{c.code}</p>
+                      <p className="text-xs text-[#64748B]">{c.description} · {c.usedCount}/{c.maxUses} used · Exp {c.expiresAt}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleCoupon(c.code)}
+                      className={`px-3 py-1 text-xs font-semibold ${
+                        c.active
+                          ? 'bg-emerald-50 text-[#059669] dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-slate-100 text-[#64748B] dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {c.active ? 'Active' : 'Paused'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* AUTOMATION & FREE QUOTA MONITORING */}
+          {section === 'automation' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {automations.map((job) => {
+                  const pct = Math.min(100, Math.round((job.quotaUsed / Math.max(1, job.quotaLimit)) * 100));
+                  return (
+                    <div key={job.id} className="border border-[#0B132B]/10 bg-white p-5 space-y-3 dark:border-white/10 dark:bg-[#0E1833]">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-medium text-[#8C6D14] dark:text-[#D4AF37]">{job.module} Automation</p>
+                          <h3 className="text-sm font-semibold">{job.name}</h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleAutomation(job.id)}
+                          className={`px-2.5 py-1 text-xs font-semibold ${
+                            job.enabled
+                              ? 'bg-[#059669] text-white'
+                              : 'bg-slate-200 text-[#0B132B] dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {job.enabled ? 'Enabled' : 'Disabled'}
+                        </button>
+                      </div>
+                      <p className="text-xs text-[#64748B] dark:text-[#B0BBD0]">{job.description}</p>
+                      {/* Free-tier Quota Bar */}
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] font-mono text-[#64748B]">
+                          <span>Free Quota Usage</span>
+                          <span className="tabular-nums">{job.quotaUsed}/{job.quotaLimit} ({pct}%)</span>
+                        </div>
+                        <div className="h-1.5 w-full bg-[#0B132B]/10 dark:bg-white/10">
+                          <div
+                            className={`h-full ${pct > 80 ? 'bg-amber-600' : 'bg-[#D4AF37]'}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-[11px] font-mono text-[#64748B]">Last: {job.lastRun}</span>
+                        <button
+                          type="button"
+                          onClick={() => runAutomationNow(job.id)}
+                          className="inline-flex items-center gap-1.5 border border-[#0B132B]/20 px-3 py-1.5 text-xs font-semibold hover:border-[#D4AF37] dark:border-white/20"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>Run Now</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* EMAIL SYSTEM */}
+          {section === 'emails' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <div className="lg:col-span-4 divide-y divide-[#0B132B]/8 border border-[#0B132B]/10 bg-white dark:divide-white/10 dark:border-white/10 dark:bg-[#0E1833]">
+                  {emailTemplates.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSelectedTplId(t.id)}
+                      className={`w-full px-4 py-3 text-left text-sm ${
+                        selectedTplId === t.id ? 'bg-[#0B132B]/5 dark:bg-[#D4AF37]/10' : ''
+                      }`}
+                    >
+                      <p className="font-semibold">{t.name}</p>
+                      <p className="text-xs text-[#64748B]">{t.event}</p>
+                    </button>
+                  ))}
+                </div>
+                <div className="lg:col-span-8">
+                  {(() => {
+                    const tpl = emailTemplates.find((t) => t.id === selectedTplId);
+                    if (!tpl) return null;
+                    return (
+                      <div className="border border-[#0B132B]/10 bg-white p-5 space-y-3 dark:border-white/10 dark:bg-[#0E1833]">
+                        <p className="text-sm font-semibold">Edit Template: {tpl.name}</p>
+                        <input
+                          type="text"
+                          value={tpl.subject}
+                          onChange={(e) => updateEmailTemplate(tpl.id, e.target.value, tpl.body, tpl.enabled)}
+                          className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                        />
+                        <textarea
+                          rows={5}
+                          value={tpl.body}
+                          onChange={(e) => updateEmailTemplate(tpl.id, tpl.subject, e.target.value, tpl.enabled)}
+                          className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                        />
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+
+              <div className="border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+                <h3 className="text-sm font-semibold">Email Queue Logs</h3>
+                <ul className="mt-3 divide-y divide-[#0B132B]/8 text-xs dark:divide-white/10">
+                  {emailLogs.map((l) => (
+                    <li key={l.id} className="flex flex-wrap justify-between gap-2 py-2.5">
+                      <span>{l.subject} → {l.recipient}</span>
+                      <span className="font-mono text-[#64748B]">{l.status} · retries: {l.retries}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {/* SUPPORT TICKETS */}
+          {section === 'support' && (
+            <div className="space-y-4">
+              {tickets.map((t) => (
+                <div key={t.id} className="border border-[#0B132B]/10 bg-white p-5 space-y-2 dark:border-white/10 dark:bg-[#0E1833]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">{t.id} — {t.subject}</h3>
+                    <div className="flex gap-3">
+                      <button type="button" onClick={() => updateTicketStatus(t.id, 'resolved')} className="text-xs font-semibold text-[#059669]">Resolve</button>
+                      <button type="button" onClick={() => updateTicketStatus(t.id, 'escalated')} className="text-xs font-semibold text-[#8C6D14] dark:text-[#D4AF37]">Escalate</button>
+                    </div>
+                  </div>
+                  <p className="text-xs text-[#64748B]">{t.userEmail} · {t.category.replace('_', ' ')} · Status: {t.status}</p>
+                  <p className="text-sm text-[#64748B] dark:text-[#B0BBD0]">{t.message}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* SEO MANAGER */}
+          {section === 'seo' && <AdminSeoManager />}
+
+          {/* INTEGRATIONS & SYSTEM HEALTH */}
+          {section === 'integrations' && (
+            <div className="space-y-6">
+              <div className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-editorial text-xl font-semibold">System Health &amp; Integration Status</h2>
+                  <span className="text-xs font-mono text-[#8C6D14] dark:text-[#D4AF37]">
+                    {integrationStatus?.runtime || 'cloudflare-workers-ready'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Live boolean binding readiness only. Service-role keys and secrets remain strictly server-side.
+                </p>
+
+                <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm">
+                  {[
+                    { name: 'Supabase PostgreSQL & Auth', ready: Boolean(integrationStatus?.supabaseConfigured) },
+                    { name: 'Supabase Publishable Key', ready: Boolean(integrationStatus?.supabasePublishableSet) },
+                    { name: `Razorpay (${integrationStatus?.razorpayMode || 'test'})`, ready: Boolean(integrationStatus?.razorpayConfigured) },
+                    { name: 'Razorpay Webhook Secret', ready: Boolean(integrationStatus?.webhookSecretConfigured) },
+                    { name: 'Cloudflare R2 PDF Bucket', ready: Boolean(integrationStatus?.r2Bound) },
+                    { name: 'Cloudflare Turnstile', ready: Boolean(integrationStatus?.turnstileConfigured) },
+                    { name: 'Resend Transactional Email', ready: Boolean(integrationStatus?.resendConfigured || integrationStatus?.emailConfigured) },
+                    { name: 'Gemini AI API (Server)', ready: Boolean(integrationStatus?.geminiConfigured) },
+                    { name: 'Cloudflare Cron Secret', ready: Boolean(integrationStatus?.cronProtected) },
+                    { name: 'GA4 Measurement ID', ready: Boolean(integrationStatus?.ga4Configured) },
+                    { name: 'GSC Verification Meta', ready: Boolean(integrationStatus?.gscConfigured) },
+                    { name: 'Preview Firebase Firestore', ready: Boolean(integrationStatus?.firebaseConfigured) },
+                  ].map((item) => (
+                    <div key={item.name} className="flex items-center justify-between border border-[#0B132B]/10 px-4 py-3 dark:border-white/10">
+                      <span className="text-xs font-medium">{item.name}</span>
+                      <span className={`text-xs font-semibold ${item.ready ? 'text-[#16A34A] dark:text-emerald-400' : 'text-[#8A6208] dark:text-[#F9D978]'}`}>
+                        {item.ready ? 'Ready' : 'Pending'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {integrationStatus?.errors && integrationStatus.errors.length > 0 && (
+                  <div className="mt-5 border border-[#D4AF37]/40 bg-[#D4AF37]/8 p-4">
+                    <p className="text-xs font-semibold text-[#0B132B] dark:text-[#D4AF37]">
+                      Pending Configuration Items Before Live Launch
+                    </p>
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-[#64748B] dark:text-[#E6DFCE]">
+                      {integrationStatus.errors.map((err) => (
+                        <li key={err}>{err}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="border border-[#0B132B]/10 bg-white p-6 space-y-3 dark:border-white/10 dark:bg-[#0E1833]">
+                  <h2 className="font-editorial text-lg font-semibold">Razorpay Webhook &amp; Storage</h2>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Production Webhook URL (raw body HMAC-SHA256 verified):</p>
+                  <p className="border border-[#0B132B]/10 bg-[#FAF9F6] px-3 py-2 font-mono text-xs dark:border-white/10 dark:bg-[#0B132B]">
+                    https://store.netoday.in/api/webhooks/razorpay
+                  </p>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    Private Bucket: <span className="font-mono font-semibold text-[#0B132B] dark:text-[#D4AF37]">{integrationStatus?.privateBucket || 'paid-pdfs'}</span>
+                  </p>
+                </div>
+
+                <div className="border border-[#0B132B]/10 bg-white p-6 space-y-3 dark:border-white/10 dark:bg-[#0E1833]">
+                  <h2 className="font-editorial text-lg font-semibold">Cloudflare Cron Triggers</h2>
+                  <ul className="space-y-1.5 text-xs font-mono text-[#64748B] dark:text-[#B0BBD0]">
+                    {(integrationStatus?.cronSchedules || [
+                      '0 18 * * * (Daily Report 23:30 IST)',
+                      '*/30 * * * * (Reconcile & Email)',
+                      '0 * * * * (Health)',
+                    ]).map((cron) => (
+                      <li key={cron} className="border border-[#0B132B]/8 bg-[#FAF9F6] px-3 py-1.5 dark:border-white/10 dark:bg-[#0B132B]">
+                        {cron}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SETTINGS */}
+          {section === 'settings' && (
+            <div className="border border-[#0B132B]/10 bg-white p-6 space-y-5 dark:border-white/10 dark:bg-[#0E1833]">
+              <h2 className="font-editorial text-xl font-semibold">Storefront Customization &amp; Policies</h2>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="mb-1.5 block text-xs font-medium">Top Announcement Banner</label>
+                  <input
+                    type="text"
+                    value={settings.announcement}
+                    onChange={(e) => updateSettings({ announcement: e.target.value })}
+                    className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium">Default Download Limit</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={25}
+                    value={settings.defaultDownloadLimit}
+                    onChange={(e) => updateSettings({ defaultDownloadLimit: Number(e.target.value) || 5 })}
+                    className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium">Signed Link TTL (5–10 minutes)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={10}
+                    value={settings.signedUrlTtlMinutes}
+                    onChange={(e) => updateSettings({ signedUrlTtlMinutes: Math.min(10, Math.max(5, Number(e.target.value) || 8)) })}
+                    className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={settings.gstEnabled}
+                    onChange={(e) => updateSettings({ gstEnabled: e.target.checked, gstRatePercent: e.target.checked ? 18 : 0 })}
+                    className="accent-[#0B132B] dark:accent-[#D4AF37]"
+                  />
+                  <span>Enable GST Calculation (only if GST registered)</span>
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={settings.announcementVisible}
+                    onChange={(e) => updateSettings({ announcementVisible: e.target.checked })}
+                    className="accent-[#0B132B] dark:accent-[#D4AF37]"
+                  />
+                  <span>Show Announcement Bar</span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* SECURITY & AUDIT LOGS */}
+          {section === 'audit' && (
+            <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+              <table className="w-full min-w-[640px] text-left text-xs">
+                <thead className="border-b border-[#0B132B]/10 text-[#64748B] dark:border-white/10">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Timestamp</th>
+                    <th className="px-4 py-3 font-medium">Actor</th>
+                    <th className="px-4 py-3 font-medium">Action</th>
+                    <th className="px-4 py-3 font-medium">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                  {auditLogs.map((a) => (
+                    <tr key={a.id}>
+                      <td className="px-4 py-3 font-mono text-[#64748B]">{a.createdAt}</td>
+                      <td className="px-4 py-3">{a.actorEmail} ({a.actorRole})</td>
+                      <td className="px-4 py-3 font-semibold">{a.action}</td>
+                      <td className="px-4 py-3 text-[#64748B] dark:text-[#B0BBD0]">{a.details}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};

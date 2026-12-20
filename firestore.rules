@@ -1,0 +1,272 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Reusable Security Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Bootstrapped Super Admin email (verified email required to prevent spoofing)
+    function isSuperAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'bishudeb@netoday.in' ||
+        (exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.role == 'super_admin')
+      );
+    }
+
+    function isAdminOrStaff() {
+      return isSuperAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.role in [
+          'admin',
+          'product_editor',
+          'content_reviewer',
+          'marketing_manager',
+          'customer_support',
+          'finance_manager'
+        ]
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'state', 'emailVerified', 'marketingConsent', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() > 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
+        (!('emailVerified' in data) || data.emailVerified is bool) &&
+        (!('marketingConsent' in data) || data.marketingConsent is bool);
+    }
+
+    function isValidRoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role']) &&
+        data.keys().hasOnly(['uid', 'role', 'assignedBy', 'updatedAt']) &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.role in [
+          'super_admin',
+          'admin',
+          'product_editor',
+          'content_reviewer',
+          'marketing_manager',
+          'customer_support',
+          'finance_manager',
+          'customer'
+        ];
+    }
+
+    function isValidWishlistItem(data) {
+      return data.keys().hasAll(['userId', 'productId']) &&
+        data.keys().hasOnly(['userId', 'productId', 'createdAt']) &&
+        data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+        data.productId is string && data.productId.size() > 0 && data.productId.size() <= 80 &&
+        data.productId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['id', 'userId', 'category', 'subject', 'message', 'status']) &&
+        data.keys().hasOnly(['id', 'userId', 'userEmail', 'category', 'subject', 'message', 'status', 'orderId', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 80 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.category in ['payment_issue', 'download_issue', 'product_error', 'refund_request', 'account_issue', 'general_enquiry'] &&
+        data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 180 &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+        data.status in ['open', 'in_progress', 'resolved', 'escalated'];
+    }
+
+    function isValidOrderRecord(data) {
+      return data.keys().hasAll(['id', 'userId', 'totalPaise', 'currency', 'paymentStatus']) &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.totalPaise is int && data.totalPaise >= 0 &&
+        data.currency == 'INR' &&
+        data.paymentStatus in ['pending', 'authorized', 'captured', 'failed', 'cancelled', 'refunded', 'partially_refunded', 'disputed'];
+    }
+
+    function isValidEntitlementRecord(data) {
+      return data.keys().hasAll(['id', 'userId', 'orderId', 'productId', 'downloadsUsed', 'downloadLimit', 'revoked']) &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.downloadsUsed is int && data.downloadsUsed >= 0 &&
+        data.downloadLimit is int && data.downloadLimit >= 0 &&
+        data.revoked is bool;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // Startup connectivity check sentinel (no PII)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Users (PII strictly isolated to owner and admins)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrStaff());
+      allow list: if isAdminOrStaff();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid;
+      allow update: if isValidId(userId) && isValidUserProfile(incoming()) && (
+        (isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'state', 'marketingConsent', 'updatedAt'])) ||
+        isSuperAdmin()
+      );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+    }
+
+    // Roles (RBAC source of truth — writable ONLY by Super Admin)
+    match /roles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(userId) && isSuperAdmin() && isValidRoleAssignment(incoming());
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // Categories (Public read; Admin write)
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(categoryId) && isAdminOrStaff();
+    }
+
+    // Products (Public read only for published items; staff see all)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().status == 'published' || isAdminOrStaff());
+      allow list: if resource.data.status == 'published' || isAdminOrStaff();
+      allow create, update, delete: if isValidId(productId) && isAdminOrStaff();
+    }
+
+    // Private digital file storage pointers — strictly forbidden from client SDK
+    match /digitalFiles/{fileId} {
+      allow read, write: if false;
+    }
+
+    // Orders — Customers can read only their own; cannot modify payment status/prices
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        (isSignedIn() && existing().userId == request.auth.uid) || isAdminOrStaff()
+      );
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrStaff());
+      allow create: if isValidId(orderId) && isSuperAdmin() && isValidOrderRecord(incoming());
+      allow update: if isValidId(orderId) && isSuperAdmin() && isValidOrderRecord(incoming());
+      allow delete: if false;
+    }
+
+    // Entitlements — Customers can read only their own; server/admin manages
+    match /entitlements/{entitlementId} {
+      allow get: if isValidId(entitlementId) && (
+        (isSignedIn() && existing().userId == request.auth.uid) || isAdminOrStaff()
+      );
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrStaff());
+      allow create, update: if isValidId(entitlementId) && isSuperAdmin() && isValidEntitlementRecord(incoming());
+      allow delete: if false;
+    }
+
+    // Payments & webhook events — Admin read only
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isAdminOrStaff();
+      allow list: if isAdminOrStaff();
+      allow write: if false;
+    }
+
+    match /paymentEvents/{eventId} {
+      allow get: if isValidId(eventId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // Download logs — Owner or Admin read
+    match /downloadLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        (isSignedIn() && existing().userId == request.auth.uid) || isAdminOrStaff()
+      );
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrStaff());
+      allow write: if false;
+    }
+
+    // Wishlists — Strictly owner-isolated
+    match /wishlists/{wishlistId} {
+      allow get: if isValidId(wishlistId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(wishlistId) && isSignedIn() && isValidWishlistItem(incoming());
+      allow update: if false;
+      allow delete: if isValidId(wishlistId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    // Support tickets — Owner creates and reads own; support/admin manages status
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (
+        (isSignedIn() && existing().userId == request.auth.uid) || isAdminOrStaff()
+      );
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrStaff());
+      allow create: if isValidId(ticketId) && isSignedIn() &&
+        isValidSupportTicket(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'open';
+      allow update: if isValidId(ticketId) && isValidSupportTicket(incoming()) && isAdminOrStaff();
+      allow delete: if isValidId(ticketId) && isSuperAdmin();
+    }
+
+    // Coupons — Admin only (customers validate via server endpoint)
+    match /coupons/{couponId} {
+      allow get: if isValidId(couponId) && isAdminOrStaff();
+      allow list: if isAdminOrStaff();
+      allow create, update, delete: if isValidId(couponId) && isAdminOrStaff();
+    }
+
+    // Immutable Audit Logs — Super Admin read only
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(logId) && isAdminOrStaff();
+      allow update, delete: if false;
+    }
+
+    // Public settings (storefront branding, announcements)
+    match /publicSettings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow write: if isValidId(docId) && isSuperAdmin();
+    }
+
+    // Confidential website settings — Super Admin only
+    match /websiteSettings/{docId} {
+      allow get, list, write: if isValidId(docId) && isSuperAdmin();
+    }
+  }
+}

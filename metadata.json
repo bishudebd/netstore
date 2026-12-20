@@ -1,0 +1,6 @@
+{
+  "name": "NEToday Digital Store",
+  "description": "Automated digital study materials, competitive exam guides, MCQ banks, mock tests, and career templates for Tripura, Northeast India, and India. Managed by BorokFy Technologies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,949 @@
+/**
+ * NEToday Digital Store — Cloudflare Workers Production Entry Point
+ * Managed by BorokFy Technologies (https://store.netoday.in)
+ *
+ * Uses pure Fetch API + Web Crypto API + Supabase PostgreSQL/Storage/Auth +
+ * Razorpay REST API + Gemini Interactions API + Cloudflare Cron Triggers.
+ * Zero local filesystem persistence. Zero heavy PDF rendering in free Workers.
+ */
+
+import { SERVER_CATALOG, calculateServerTotals } from '../src/server/pricing.ts';
+import { isPreviewHost, isRouteGone, parsePathToRoute, resolveRedirect } from '../src/shared/routes.ts';
+import { generateRobotsTxt, generateSitemapXml, type SeoCatalogSource } from '../src/shared/seo.ts';
+import { SEO_CATEGORIES, SEO_PRODUCTS, type SeoCategory, type SeoProduct } from '../src/shared/seoCatalog.ts';
+import { renderGoneHtml, renderSsrHtml } from '../src/shared/ssrRenderer.ts';
+import {
+  generateOrderId,
+  timingSafeEqualStr,
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayWebhookSignature,
+} from './crypto.ts';
+import {
+  createSignedDownloadUrl,
+  createSignedUploadUrl,
+  isStaffRole,
+  isSupabaseConfigured,
+  supabaseRest,
+  supabaseRpc,
+  verifySupabaseUser,
+} from './supabase.ts';
+import type { Env, WorkerExecutionContext, WorkerScheduledController } from './types.ts';
+
+function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Cache-Control': 'no-store, private',
+      ...(extraHeaders || {}),
+    },
+  });
+}
+
+function getDiagnostics(env: Env) {
+  const errors: string[] = [];
+  const storeMode = (env.STORE_MODE || 'demo').toLowerCase();
+  const rzpMode = (env.RAZORPAY_MODE || 'test').toLowerCase();
+
+  if (!env.SUPABASE_URL) errors.push('SUPABASE_URL secret is not set.');
+  if (!env.SUPABASE_PUBLISHABLE_KEY) errors.push('SUPABASE_PUBLISHABLE_KEY secret is not set.');
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) errors.push('SUPABASE_SERVICE_ROLE_KEY secret is not set.');
+  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+    errors.push('RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are required for real payments.');
+  }
+  if (!env.RAZORPAY_WEBHOOK_SECRET) {
+    errors.push('RAZORPAY_WEBHOOK_SECRET is required to verify https://store.netoday.in/api/webhooks/razorpay.');
+  }
+  if (!env.GEMINI_API_KEY) errors.push('GEMINI_API_KEY secret is not set (AI Studio & Support).');
+  if (!env.CRON_SECRET) errors.push('CRON_SECRET secret is not set (protects manual cron triggers).');
+  if (storeMode === 'live' && rzpMode !== 'live') {
+    errors.push('STORE_MODE is "live" while RAZORPAY_MODE is not "live".');
+  }
+
+  return {
+    runtime: 'cloudflare-workers',
+    storeMode,
+    razorpayMode: rzpMode,
+    supabaseConfigured: isSupabaseConfigured(env),
+    supabasePublishableSet: Boolean(env.SUPABASE_PUBLISHABLE_KEY),
+    razorpayConfigured: Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET),
+    webhookSecretConfigured: Boolean(env.RAZORPAY_WEBHOOK_SECRET),
+    geminiConfigured: Boolean(env.GEMINI_API_KEY),
+    emailConfigured: Boolean((env.EMAIL_PROVIDER_API_KEY || env.RESEND_API_KEY) && env.EMAIL_FROM),
+    resendConfigured: Boolean(env.RESEND_API_KEY),
+    r2Bound: Boolean(env.PDF_BUCKET),
+    turnstileConfigured: Boolean(env.TURNSTILE_SECRET_KEY && env.PUBLIC_TURNSTILE_SITE_KEY),
+    ga4Configured: Boolean(env.PUBLIC_GA_MEASUREMENT_ID),
+    gscConfigured: Boolean(env.VITE_GSC_VERIFICATION),
+    cronProtected: Boolean(env.CRON_SECRET),
+    privateBucket: env.SUPABASE_PRIVATE_BUCKET || 'paid-pdfs',
+    webhookUrl: `${(env.SITE_URL || env.APP_URL || 'https://store.netoday.in').replace(/\/$/, '')}/api/webhooks/razorpay`,
+    cronSchedules: ['0 18 * * * (Daily Report 23:30 IST)', '*/30 * * * * (Reconcile & Email)', '0 * * * * (Health)'],
+    errors,
+  };
+}
+
+async function handleRazorpayWebhook(request: Request, env: Env): Promise<Response> {
+  if (!env.RAZORPAY_WEBHOOK_SECRET) {
+    return json({ ok: false, error: 'RAZORPAY_WEBHOOK_SECRET not configured.' }, 503);
+  }
+  const signature = request.headers.get('x-razorpay-signature') || '';
+  const eventId = request.headers.get('x-razorpay-event-id') || '';
+  const rawBody = await request.text();
+
+  if (!signature || !rawBody) {
+    return json({ ok: false, error: 'Missing signature or raw body.' }, 400);
+  }
+
+  const valid = await verifyRazorpayWebhookSignature(env.RAZORPAY_WEBHOOK_SECRET, rawBody, signature);
+  if (!valid) {
+    return json({ ok: false, error: 'Invalid webhook signature.' }, 401);
+  }
+
+  let parsed: {
+    event?: string;
+    payload?: {
+      payment?: {
+        entity?: {
+          id?: string;
+          order_id?: string;
+          amount?: number;
+          currency?: string;
+          method?: string;
+          status?: string;
+          notes?: { order_id?: string };
+        };
+      };
+    };
+  };
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return json({ ok: false, error: 'Malformed JSON webhook body.' }, 400);
+  }
+
+  const eventType = parsed.event || 'unknown';
+  const payment = parsed.payload?.payment?.entity;
+
+  // Idempotent event insert in Supabase
+  if (isSupabaseConfigured(env) && eventId) {
+    const existing = await supabaseRest<{ event_id: string; processed: boolean }[]>(
+      env,
+      `payment_events?event_id=eq.${encodeURIComponent(eventId)}&select=event_id,processed&limit=1`
+    );
+    if (existing.ok && existing.data && existing.data.length > 0 && existing.data[0].processed) {
+      return json({ ok: true, duplicate: true });
+    }
+    await supabaseRest(env, 'payment_events', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=ignore-duplicates' },
+      body: JSON.stringify({
+        event_id: eventId,
+        event_type: eventType,
+        razorpay_order_id: payment?.order_id || null,
+        razorpay_payment_id: payment?.id || null,
+        payload: parsed,
+        processed: false,
+      }),
+    });
+  }
+
+  if (
+    eventType === 'payment.captured' &&
+    payment?.id &&
+    payment.order_id &&
+    typeof payment.amount === 'number' &&
+    payment.currency === 'INR'
+  ) {
+    const internalOrderId = payment.notes?.order_id;
+    if (isSupabaseConfigured(env) && internalOrderId) {
+      const rpc = await supabaseRpc<{ ok: boolean; error?: string }>(env, 'confirm_captured_payment', {
+        p_order_id: internalOrderId,
+        p_razorpay_order_id: payment.order_id,
+        p_razorpay_payment_id: payment.id,
+        p_amount_paise: payment.amount,
+        p_currency: payment.currency,
+        p_method: payment.method || 'razorpay',
+      });
+      if (!rpc.ok || !rpc.data?.ok) {
+        return json({ ok: false, error: rpc.data?.error || rpc.error || 'Confirmation failed.' }, 409);
+      }
+      if (eventId) {
+        await supabaseRest(env, `payment_events?event_id=eq.${encodeURIComponent(eventId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ processed: true, processed_at: new Date().toISOString() }),
+        });
+      }
+    }
+  }
+
+  return json({ ok: true, received: eventType });
+}
+
+async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response> {
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+
+  // Health & Diagnostics
+  if (path === '/api/health' && method === 'GET') {
+    let dbOk = false;
+    if (isSupabaseConfigured(env)) {
+      const ping = await supabaseRest(env, 'public_settings?select=id&limit=1');
+      dbOk = ping.ok;
+    }
+    return json({
+      ok: true,
+      service: 'NEToday Digital Store (Cloudflare Worker)',
+      runtime: 'cloudflare-workers',
+      mode: env.STORE_MODE || 'demo',
+      supabaseReachable: dbOk,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  if (path === '/api/integrations/status' && method === 'GET') {
+    return json(getDiagnostics(env));
+  }
+
+  // Auth identity verification
+  if (path === '/api/auth/me' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user) return json({ ok: false, error: 'Unauthorized' }, 401);
+    return json({ ok: true, user });
+  }
+
+  // Public catalogue reads (selective columns, pagination, optional category/search filter, short public edge cache)
+  if (path === '/api/products' && method === 'GET') {
+    const rawLimit = Number.parseInt(url.searchParams.get('limit') || '12', 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 50) : 12;
+    const rawOffset = Number.parseInt(url.searchParams.get('offset') || '0', 10);
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
+    const category = (url.searchParams.get('category') || '').trim().toLowerCase().replace(/[^a-z0-9\-]/g, '');
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 80).replace(/[,()%*\\]/g, ' ');
+    const hasAuth = Boolean(request.headers.get('authorization'));
+    const cacheHeaders: Record<string, string> = hasAuth
+      ? { 'Cache-Control': 'no-store, private' }
+      : { 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' };
+
+    if (isSupabaseConfigured(env)) {
+      const selectCols =
+        'id,title,slug,category_id,subcategory,short_description,regular_price_paise,discounted_price_paise,cover_image,cover_theme,file_format,file_size,pages,language,author,version,tags,featured,bestseller,is_bundle,is_free,created_at';
+      const filters = ['status=eq.published', `select=${selectCols}`, 'order=created_at.desc', `limit=${limit}`, `offset=${offset}`];
+      if (category) filters.push(`category_id=eq.${encodeURIComponent(category)}`);
+      if (q) filters.push(`title=ilike.*${encodeURIComponent(q)}*`);
+
+      const res = await supabaseRest<unknown[]>(env, `products?${filters.join('&')}`);
+      if (res.ok && res.data) {
+        return json(
+          {
+            ok: true,
+            products: res.data,
+            pagination: { limit, offset, hasMore: res.data.length === limit },
+            source: 'supabase',
+          },
+          200,
+          cacheHeaders
+        );
+      }
+    }
+
+    let items = SERVER_CATALOG;
+    if (category) items = items.filter((p) => p.category.toLowerCase() === category);
+    if (q) {
+      const lower = q.toLowerCase();
+      items = items.filter((p) => p.title.toLowerCase().includes(lower) || p.id.toLowerCase().includes(lower));
+    }
+    const paged = items.slice(offset, offset + limit);
+    return json(
+      {
+        ok: true,
+        products: paged,
+        pagination: { limit, offset, total: items.length, hasMore: offset + paged.length < items.length },
+        source: 'sample',
+      },
+      200,
+      cacheHeaders
+    );
+  }
+
+  // Checkout quote (strict server-side integer paise calculation)
+  if (path === '/api/checkout/quote' && method === 'POST') {
+    const body = (await request.json().catch(() => null)) as {
+      productIds?: string[];
+      couponCode?: string;
+      gstEnabled?: boolean;
+      gstRatePercent?: number;
+    } | null;
+    if (!body?.productIds || !Array.isArray(body.productIds) || body.productIds.length === 0) {
+      return json({ ok: false, error: 'Invalid productIds.' }, 400);
+    }
+    const quote = calculateServerTotals(
+      body.productIds,
+      body.couponCode,
+      Boolean(body.gstEnabled),
+      Number(body.gstRatePercent || 0)
+    );
+    if (quote.error) return json({ ok: false, error: quote.error, quote }, 400);
+    return json({ ok: true, quote });
+  }
+
+  // Create order & Razorpay order
+  if (path === '/api/checkout/create-order' && method === 'POST') {
+    const body = (await request.json().catch(() => null)) as {
+      productIds?: string[];
+      couponCode?: string;
+      customerName?: string;
+      customerEmail?: string;
+      customerPhone?: string;
+      customerState?: string;
+      acceptedTerms?: boolean;
+    } | null;
+
+    if (!body?.productIds?.length || !body.customerName || !body.customerEmail || body.acceptedTerms !== true) {
+      return json({ ok: false, error: 'Complete required billing fields and accept terms.' }, 400);
+    }
+
+    const quote = calculateServerTotals(body.productIds, body.couponCode);
+    if (quote.error) return json({ ok: false, error: quote.error }, 400);
+
+    const user = await verifySupabaseUser(request, env);
+    const orderId = generateOrderId();
+    const invoiceNumber = orderId.replace('ORD-', 'INV-');
+    const storeMode = (env.STORE_MODE || 'demo').toLowerCase();
+
+    if (quote.totalPaise === 0) {
+      if (isSupabaseConfigured(env)) {
+        await supabaseRest(env, 'orders', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: orderId,
+            invoice_number: invoiceNumber,
+            user_id: user?.id || null,
+            customer_name: body.customerName,
+            customer_email: body.customerEmail,
+            subtotal_paise: 0,
+            discount_paise: 0,
+            tax_paise: 0,
+            total_paise: 0,
+            currency: 'INR',
+            payment_status: 'captured',
+            payment_method: 'Free Order',
+            mode: storeMode,
+          }),
+        });
+      }
+      return json({ ok: true, freeOrder: true, orderId, invoiceNumber, currency: 'INR', mode: storeMode, quote });
+    }
+
+    if (env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
+      const auth = btoa(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`);
+      const rzRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: quote.totalPaise,
+          currency: 'INR',
+          receipt: orderId,
+          notes: { order_id: orderId, customer_email: body.customerEmail },
+        }),
+      });
+      const rzData = (await rzRes.json()) as { id?: string; error?: { description?: string } };
+      if (!rzRes.ok || !rzData.id) {
+        return json({ ok: false, error: rzData.error?.description || 'Razorpay order creation failed.' }, 502);
+      }
+
+      if (isSupabaseConfigured(env)) {
+        await supabaseRest(env, 'orders', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: orderId,
+            invoice_number: invoiceNumber,
+            user_id: user?.id || null,
+            customer_name: body.customerName,
+            customer_email: body.customerEmail,
+            customer_phone: body.customerPhone || null,
+            customer_state: body.customerState || null,
+            coupon_code: quote.appliedCoupon || null,
+            subtotal_paise: quote.subtotalPaise,
+            discount_paise: quote.discountPaise,
+            tax_paise: quote.taxPaise,
+            total_paise: quote.totalPaise,
+            currency: 'INR',
+            payment_status: 'pending',
+            razorpay_order_id: rzData.id,
+            mode: (env.RAZORPAY_MODE || 'test').toLowerCase(),
+          }),
+        });
+      }
+
+      return json({
+        ok: true,
+        freeOrder: false,
+        orderId,
+        invoiceNumber,
+        razorpayOrderId: rzData.id,
+        razorpayKeyId: env.RAZORPAY_KEY_ID,
+        amountPaise: quote.totalPaise,
+        currency: 'INR',
+        mode: (env.RAZORPAY_MODE || 'test').toLowerCase(),
+        quote,
+      });
+    }
+
+    if (storeMode === 'live') {
+      return json({ ok: false, error: 'Razorpay credentials are required when STORE_MODE=live.' }, 503);
+    }
+
+    return json({
+      ok: true,
+      freeOrder: false,
+      orderId,
+      invoiceNumber,
+      razorpayOrderId: `order_demo_${Date.now()}`,
+      amountPaise: quote.totalPaise,
+      currency: 'INR',
+      mode: 'demo',
+      quote,
+    });
+  }
+
+  // Verify Razorpay payment signature using Web Crypto
+  if (path === '/api/checkout/verify-payment' && method === 'POST') {
+    const body = (await request.json().catch(() => null)) as {
+      orderId?: string;
+      razorpayOrderId?: string;
+      razorpayPaymentId?: string;
+      razorpaySignature?: string;
+      amountPaise?: number;
+      demoOutcome?: 'success' | 'failed';
+    } | null;
+
+    if (!body?.orderId) return json({ ok: false, error: 'Missing orderId.' }, 400);
+
+    const storeMode = (env.STORE_MODE || 'demo').toLowerCase();
+    if (storeMode !== 'live' && body.demoOutcome) {
+      return json({
+        ok: true,
+        paymentStatus: body.demoOutcome === 'success' ? 'captured' : 'failed',
+        mode: 'demo',
+        orderId: body.orderId,
+      });
+    }
+
+    if (!env.RAZORPAY_KEY_SECRET || !body.razorpayOrderId || !body.razorpayPaymentId || !body.razorpaySignature) {
+      return json({ ok: false, error: 'Missing Razorpay signature verification fields.' }, 400);
+    }
+
+    const valid = await verifyRazorpayPaymentSignature(
+      env.RAZORPAY_KEY_SECRET,
+      body.razorpayOrderId,
+      body.razorpayPaymentId,
+      body.razorpaySignature
+    );
+    if (!valid) return json({ ok: false, error: 'Invalid payment signature.' }, 401);
+
+    if (isSupabaseConfigured(env)) {
+      const rpc = await supabaseRpc<{ ok: boolean; error?: string }>(env, 'confirm_captured_payment', {
+        p_order_id: body.orderId,
+        p_razorpay_order_id: body.razorpayOrderId,
+        p_razorpay_payment_id: body.razorpayPaymentId,
+        p_amount_paise: body.amountPaise || 0,
+        p_currency: 'INR',
+        p_method: 'razorpay',
+      });
+      if (!rpc.ok || !rpc.data?.ok) {
+        return json({ ok: false, error: rpc.data?.error || 'Could not confirm order atomically.' }, 409);
+      }
+    }
+
+    return json({
+      ok: true,
+      paymentStatus: 'captured',
+      orderId: body.orderId,
+      razorpayPaymentId: body.razorpayPaymentId,
+    });
+  }
+
+  // Raw-body Razorpay webhook verification
+  if (path === '/api/webhooks/razorpay' && method === 'POST') {
+    return handleRazorpayWebhook(request, env);
+  }
+
+  // Secure Direct Upload URL for Admins (large PDFs bypass Worker memory limits)
+  if (path === '/api/storage/upload-url' && method === 'POST') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    const body = (await request.json().catch(() => null)) as { fileName?: string; productId?: string } | null;
+    if (!body?.fileName || !body.productId) {
+      return json({ ok: false, error: 'Provide productId and fileName.' }, 400);
+    }
+    const safeName = body.fileName.replace(/[^a-zA-Z0-9._-]/g, '-');
+    const storagePath = `${body.productId}/${Date.now()}-${safeName}`;
+    const result = await createSignedUploadUrl(env, env.SUPABASE_PRIVATE_BUCKET || 'paid-pdfs', storagePath);
+    if (!result.ok) return json({ ok: false, error: result.error }, 502);
+    return json({ ...result, ok: true });
+  }
+
+  // Optional Cloudflare R2 direct PDF upload for staff (validates MIME & size <= 25 MB)
+  if (path === '/api/r2/upload' && method === 'POST') {
+    if (!env.PDF_BUCKET) {
+      return json({ ok: false, error: 'Cloudflare R2 binding PDF_BUCKET is not yet configured in wrangler.jsonc.' }, 503);
+    }
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Staff authentication required.' }, 403);
+    }
+    const contentType = request.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('application/pdf')) {
+      return json({ ok: false, error: 'Only application/pdf uploads are permitted.' }, 415);
+    }
+    const productId = (url.searchParams.get('productId') || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const fileName = (url.searchParams.get('fileName') || 'document.pdf').replace(/[^a-zA-Z0-9._-]/g, '-');
+    if (!productId) {
+      return json({ ok: false, error: 'Missing productId query parameter.' }, 400);
+    }
+    const bytes = await request.arrayBuffer();
+    if (bytes.byteLength === 0 || bytes.byteLength > 25 * 1024 * 1024) {
+      return json({ ok: false, error: 'PDF size must be between 1 byte and 25 MB.' }, 413);
+    }
+    const key = `paid/${productId}/${Date.now()}-${fileName}`;
+    await env.PDF_BUCKET.put(key, bytes, {
+      httpMetadata: { contentType: 'application/pdf', cacheControl: 'private, no-store' },
+    });
+    return json({ ok: true, key, size: bytes.byteLength });
+  }
+
+  // Secure short-lived signed download URL (streams directly from Supabase Storage!)
+  if (path === '/api/downloads/request-token' && method === 'POST') {
+    const body = (await request.json().catch(() => null)) as {
+      entitlementId?: string;
+      buyerEmail?: string;
+      ttlMinutes?: number;
+    } | null;
+
+    if (!isSupabaseConfigured(env)) {
+      return json(
+        {
+          ok: false,
+          error: 'Supabase private storage is not configured on this Worker yet. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.',
+        },
+        503
+      );
+    }
+
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !user.emailConfirmed) {
+      return json({ ok: false, error: 'Verified customer account required.' }, 401);
+    }
+    if (!body?.entitlementId) {
+      return json({ ok: false, error: 'Missing entitlementId.' }, 400);
+    }
+
+    const ttlMinutes = Math.min(10, Math.max(5, Number(body.ttlMinutes || 8)));
+    const rpc = await supabaseRpc<{
+      ok: boolean;
+      error?: string;
+      storage_bucket?: string;
+      storage_path?: string;
+    }>(env, 'consume_download_entitlement', {
+      p_entitlement_id: body.entitlementId,
+      p_user_id: user.id,
+      p_watermark_ref: `${user.email.slice(0, 3)}***`,
+      p_ttl_minutes: ttlMinutes,
+    });
+
+    if (!rpc.ok || !rpc.data?.ok || !rpc.data.storage_path) {
+      return json({ ok: false, error: rpc.data?.error || 'Download denied.' }, 403);
+    }
+
+    const signed = await createSignedDownloadUrl(
+      env,
+      rpc.data.storage_bucket || env.SUPABASE_PRIVATE_BUCKET || 'paid-pdfs',
+      rpc.data.storage_path,
+      ttlMinutes * 60
+    );
+    if (!signed.ok) return json({ ok: false, error: signed.error }, 502);
+
+    return json({ ok: true, downloadUrl: signed.signedUrl, ttlMinutes });
+  }
+
+  // Gemini AI Generation via pure Fetch (no Node SDK dependency)
+  if ((path === '/api/ai/generate' || path === '/api/ai/support') && method === 'POST') {
+    if (!env.GEMINI_API_KEY) {
+      return json({ ok: false, error: 'GEMINI_API_KEY secret is not configured.' }, 503);
+    }
+    const body = (await request.json().catch(() => null)) as Record<string, string> | null;
+    const isSupport = path === '/api/ai/support';
+    const inputPrompt = isSupport
+      ? body?.question || ''
+      : `Content type: ${body?.contentType || 'study_notes'}\nTopic: ${body?.topic || ''}\nLanguage: ${body?.language || 'English'}\nSyllabus: ${body?.syllabus || ''}\nInclude an Editorial Verification Checklist.`;
+
+    if (!inputPrompt.trim()) return json({ ok: false, error: 'Prompt is required.' }, 400);
+
+    const gemRes = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': env.GEMINI_API_KEY,
+        'User-Agent': 'aistudio-build',
+      },
+      body: JSON.stringify({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: isSupport
+          ? 'Concise NEToday Digital Store policy helper. Never promise refunds or price changes; escalate payment/refund disputes to a human ticket.'
+          : 'Editorial assistant for NEToday Digital Store by BorokFy Technologies. Flag facts for human verification.',
+        input: inputPrompt,
+      }),
+    });
+    const gemData = (await gemRes.json()) as { output_text?: string; error?: { message?: string } };
+    if (!gemRes.ok) {
+      return json({ ok: false, error: gemData.error?.message || 'Gemini API error.' }, 502);
+    }
+    return json(
+      isSupport
+        ? { ok: true, reply: gemData.output_text || '', escalateToHuman: false }
+        : { ok: true, draft: gemData.output_text || '', duplicateWarnings: 0, requiresHumanApproval: true }
+    );
+  }
+
+  // Protected manual Cron Trigger endpoint
+  if (path === '/api/cron/run' && method === 'POST') {
+    const auth = request.headers.get('Authorization') || '';
+    const expected = env.CRON_SECRET ? `Bearer ${env.CRON_SECRET}` : '';
+    if (!expected || !timingSafeEqualStr(auth, expected)) {
+      return json({ ok: false, error: 'Unauthorized cron trigger.' }, 401);
+    }
+    const result = await runScheduledTasks('manual', env);
+    return json({ ok: true, result });
+  }
+
+  return json({ ok: false, error: 'API route not found.' }, 404);
+}
+
+/**
+ * Free-tier friendly resumable Cron jobs.
+ * Each run processes bounded small batches to stay well within Cloudflare CPU limits.
+ */
+async function runScheduledTasks(cronExpr: string, env: Env): Promise<Record<string, unknown>> {
+  const summary: Record<string, unknown> = { cron: cronExpr, executedAt: new Date().toISOString() };
+
+  if (!isSupabaseConfigured(env)) {
+    summary.skipped = 'Supabase bindings not yet configured.';
+    return summary;
+  }
+
+  // Daily Sales Report (0 18 * * * UTC = 23:30 IST)
+  if (cronExpr === '0 18 * * *' || cronExpr === 'manual') {
+    const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+    const res = await supabaseRest<{ total_paise: number }[]>(
+      env,
+      `orders?payment_status=eq.captured&created_at=gte.${encodeURIComponent(since)}&select=total_paise&limit=500`
+    );
+    const totalPaise = (res.data || []).reduce((s, r) => s + Number(r.total_paise || 0), 0);
+    summary.dailySalesPaise = totalPaise;
+    await supabaseRest(env, 'automation_logs', {
+      method: 'POST',
+      body: JSON.stringify({
+        job_id: 'auto-daily-report',
+        status: 'completed',
+        summary: `Captured ${res.data?.length || 0} orders totaling Rs. ${(totalPaise / 100).toFixed(0)}`,
+      }),
+    });
+  }
+
+  // Pending Emails Batch (every 30 mins, max 10 emails per tick for free-tier safety)
+  if (cronExpr === '*/30 * * * *' || cronExpr === 'manual') {
+    const queued = await supabaseRest<{ id: string; recipient: string; subject: string }[]>(
+      env,
+      'email_logs?status=eq.queued&retries=lt.3&select=id,recipient,subject&limit=10'
+    );
+    summary.pendingEmailsChecked = queued.data?.length || 0;
+  }
+
+  // Hourly Health Check
+  if (cronExpr === '0 * * * *' || cronExpr === 'manual') {
+    const diag = getDiagnostics(env);
+    summary.healthErrors = diag.errors.length;
+    await supabaseRest(env, 'automation_logs', {
+      method: 'POST',
+      body: JSON.stringify({
+        job_id: 'auto-health',
+        status: diag.errors.length === 0 ? 'completed' : 'warning',
+        summary: `${diag.errors.length} configuration warning(s)`,
+      }),
+    });
+  }
+
+  return summary;
+}
+
+const WORKER_STATIC_ASSET_EXT_RE =
+  /\.(js|mjs|cjs|css|map|png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|eot|otf|pdf|json|webmanifest|xml|txt|mp4|webm|wasm)$/i;
+
+async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
+  if (!isSupabaseConfigured(env)) {
+    return { products: SEO_PRODUCTS, categories: SEO_CATEGORIES };
+  }
+
+  try {
+    const [prodRes, catRes] = await Promise.all([
+      supabaseRest<
+        {
+          id: string;
+          title: string;
+          slug: string;
+          category_id: string;
+          short_description?: string;
+          full_description?: string;
+          regular_price_paise: number;
+          discounted_price_paise: number;
+          cover_image?: string;
+          file_format?: string;
+          file_size?: string;
+          pages?: number;
+          language?: string;
+          author?: string;
+          version?: string;
+          last_updated?: string;
+          seo_title?: string;
+          meta_description?: string;
+          featured?: boolean;
+          bestseller?: boolean;
+          is_bundle?: boolean;
+          is_free?: boolean;
+          status: string;
+          tags?: string[];
+          table_of_contents?: string[];
+          sample_preview_note?: string;
+        }[]
+      >(env, 'products?status=eq.published&select=*&limit=500'),
+      supabaseRest<
+        { id: string; name: string; slug: string; description?: string; sort_order?: number; status: string }[]
+      >(env, 'categories?status=eq.active&select=id,name,slug,description,sort_order,status&limit=100'),
+    ]);
+
+    const categories: SeoCategory[] =
+      catRes.ok && catRes.data?.length
+        ? catRes.data.map((c, idx) => ({
+            id: c.id,
+            name: c.name,
+            slug: c.slug,
+            description: c.description || `Browse ${c.name} digital study materials at NEToday Digital Store.`,
+            order: typeof c.sort_order === 'number' ? c.sort_order : idx + 1,
+            status: 'active' as const,
+          }))
+        : SEO_CATEGORIES;
+
+    const catMap = new Map(categories.map((c) => [c.id, c]));
+
+    const products: SeoProduct[] =
+      prodRes.ok && prodRes.data?.length
+        ? prodRes.data.map((p) => {
+            const cat = catMap.get(p.category_id);
+            return {
+              id: p.id,
+              title: p.title,
+              slug: p.slug,
+              categoryId: p.category_id,
+              categoryName: cat?.name || 'Study Materials',
+              categorySlug: cat?.slug || 'tripura-government-exams',
+              shortDescription: p.short_description || p.title,
+              fullDescription: p.full_description || p.short_description || p.title,
+              regularPricePaise: Number(p.regular_price_paise || 0),
+              discountedPricePaise: Number(p.discounted_price_paise || 0),
+              coverImage: p.cover_image || '/src/assets/images/luxury_hero_ebooks.webp',
+              fileFormat: p.file_format || 'PDF (A4)',
+              fileSize: p.file_size || 'Digital PDF',
+              pages: Number(p.pages || 0),
+              language: p.language || 'English',
+              author: p.author || 'NEToday Editorial Team',
+              version: p.version || '1.0',
+              lastUpdated: (p.last_updated || new Date().toISOString()).slice(0, 10),
+              tags: Array.isArray(p.tags) ? p.tags : [],
+              seoTitle: p.seo_title || `${p.title} – NEToday Digital Store`,
+              metaDescription: p.meta_description || p.short_description || p.title,
+              featured: Boolean(p.featured),
+              bestseller: Boolean(p.bestseller),
+              isBundle: Boolean(p.is_bundle),
+              isFree: Boolean(p.is_free),
+              status: 'published' as const,
+              tableOfContents: Array.isArray(p.table_of_contents) ? p.table_of_contents : [],
+              samplePreviewNote: p.sample_preview_note || 'Instant private PDF download after checkout.',
+            };
+          })
+        : SEO_PRODUCTS;
+
+    return { products, categories };
+  } catch {
+    return { products: SEO_PRODUCTS, categories: SEO_CATEGORIES };
+  }
+}
+
+async function lookupSupabaseSlugRedirect(
+  env: Env,
+  entityType: 'product' | 'category',
+  oldSlug: string
+): Promise<string | null> {
+  if (!isSupabaseConfigured(env)) return null;
+  try {
+    const res = await supabaseRest<{ new_slug: string }[]>(
+      env,
+      `slug_redirects?entity_type=eq.${encodeURIComponent(entityType)}&old_slug=eq.${encodeURIComponent(oldSlug)}&select=new_slug&limit=1`
+    );
+    if (res.ok && res.data && res.data[0]?.new_slug) {
+      return res.data[0].new_slug;
+    }
+  } catch {
+    // Table may not exist yet — safely ignore
+  }
+  return null;
+}
+
+export default {
+  async fetch(request: Request, env: Env, _ctx: WorkerExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const base = (env.SITE_URL || env.APP_URL || url.origin || 'https://store.netoday.in').replace(/\/+$/, '');
+    const previewMode = isPreviewHost(url.hostname);
+
+    if (url.pathname === '/sitemap.xml') {
+      const catalog = await loadWorkerSeoCatalog(env);
+      const xml = generateSitemapXml(base, catalog);
+      return new Response(xml, {
+        headers: {
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+        },
+      });
+    }
+
+    if (url.pathname === '/robots.txt') {
+      return new Response(generateRobotsTxt(base), {
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+        },
+      });
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      return handleApiRequest(request, env, url);
+    }
+
+    // Pass static assets straight through to Cloudflare Workers Static Assets
+    if (
+      url.pathname.startsWith('/assets/') ||
+      url.pathname.startsWith('/src/assets/') ||
+      WORKER_STATIC_ASSET_EXT_RE.test(url.pathname)
+    ) {
+      return env.ASSETS.fetch(request);
+    }
+
+    const method = request.method.toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      return env.ASSETS.fetch(request);
+    }
+
+    // 1. Check permanent 301 redirects (static legacy aliases + trailing slash + changed slugs)
+    const catalog = await loadWorkerSeoCatalog(env);
+    const knownProductSlugs = new Set((catalog.products || []).map((p) => p.slug));
+    const staticRedirect = resolveRedirect(
+      url.pathname,
+      url.search,
+      undefined,
+      undefined,
+      knownProductSlugs
+    );
+    if (staticRedirect) {
+      const targetUrl = new URL(staticRedirect, url.origin).toString();
+      return new Response(null, {
+        status: 301,
+        headers: {
+          Location: targetUrl,
+          'Cache-Control': 'public, max-age=3600',
+        },
+      });
+    }
+
+    // Check optional Supabase slug_redirects table for dynamic product/category slug changes
+    const prodMatch = url.pathname.match(/^\/product\/([^/]+)$/i);
+    if (prodMatch) {
+      const slug = decodeURIComponent(prodMatch[1]).toLowerCase();
+      if (!knownProductSlugs.has(slug)) {
+        const dbTarget = await lookupSupabaseSlugRedirect(env, 'product', slug);
+        if (dbTarget && dbTarget !== slug) {
+          return new Response(null, {
+            status: 301,
+            headers: {
+              Location: new URL(`/product/${dbTarget}${url.search}`, url.origin).toString(),
+              'Cache-Control': 'public, max-age=3600',
+            },
+          });
+        }
+      }
+    }
+
+    const catMatch = url.pathname.match(/^\/category\/([^/]+)$/i);
+    if (catMatch) {
+      const slug = decodeURIComponent(catMatch[1]).toLowerCase();
+      const knownCats = new Set((catalog.categories || []).map((c) => c.slug));
+      if (!knownCats.has(slug)) {
+        const dbTarget = await lookupSupabaseSlugRedirect(env, 'category', slug);
+        if (dbTarget && dbTarget !== slug) {
+          return new Response(null, {
+            status: 301,
+            headers: {
+              Location: new URL(`/category/${dbTarget}${url.search}`, url.origin).toString(),
+              'Cache-Control': 'public, max-age=3600',
+            },
+          });
+        }
+      }
+    }
+
+    // 2. Fetch built index.html template and inject HTTP 410 Gone or route-specific SSR HTML & SEO meta
+    const assetReq = new Request(new URL('/index.html', url.origin).toString(), { method: 'GET' });
+    const templateRes = await env.ASSETS.fetch(assetReq);
+    if (!templateRes.ok) {
+      return new Response('Storefront shell unavailable.', { status: 500 });
+    }
+    const templateHtml = await templateRes.text();
+
+    if (isRouteGone(url.pathname)) {
+      const gone = renderGoneHtml(templateHtml, url.pathname, base);
+      const goneHeaders = new Headers({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+      });
+      if (previewMode) goneHeaders.set('X-Robots-Tag', 'noindex, nofollow');
+      return new Response(method === 'HEAD' ? null : gone.html, { status: 410, headers: goneHeaders });
+    }
+
+    const route = parsePathToRoute(url.pathname, url.search);
+    const { html, status } = renderSsrHtml(templateHtml, route, base, catalog);
+
+    const headers = new Headers({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=0, must-revalidate',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'X-Frame-Options': 'SAMEORIGIN',
+    });
+    if (previewMode) headers.set('X-Robots-Tag', 'noindex, nofollow');
+
+    return new Response(method === 'HEAD' ? null : html, { status, headers });
+  },
+
+  async scheduled(controller: WorkerScheduledController, env: Env, ctx: WorkerExecutionContext): Promise<void> {
+    ctx.waitUntil(runScheduledTasks(controller.cron, env));
+  },
+};

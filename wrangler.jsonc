@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "netoday-digital-store",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": true
+  },
+  "vars": {
+    "STORE_MODE": "demo",
+    "RAZORPAY_MODE": "test",
+    "SITE_URL": "https://store.netoday.in",
+    "APP_URL": "https://store.netoday.in",
+    "EMAIL_FROM": "NEToday Store <support@netoday.in>",
+    "SUPABASE_PRIVATE_BUCKET": "paid-pdfs",
+    "SUPABASE_PREVIEW_BUCKET": "sample-previews"
+  },
+  // Uncomment after creating your private R2 bucket: `npx wrangler r2 bucket create netoday-private-pdfs`
+  // "r2_buckets": [
+  //   {
+  //     "binding": "PDF_BUCKET",
+  //     "bucket_name": "netoday-private-pdfs"
+  //   }
+  // ],
+  "triggers": {
+    "crons": [
+      "0 18 * * *",
+      "*/30 * * * *",
+      "0 * * * *"
+    ]
+  }
+}

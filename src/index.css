@@ -1,0 +1,144 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Manrope", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: "Manrope", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-navy-primary: #071426;
+  --color-navy-secondary: #102B50;
+  --color-navy-deep: #050E1C;
+  --color-gold: #E8B73E;
+  --color-gold-light: #F9D978;
+  --color-gold-hover: #DFA927;
+  --color-gold-ink: #8A6208;
+  --color-surface-soft: #F7F8FC;
+  --color-surface-pure: #FFFFFF;
+  --color-text-primary: #101828;
+  --color-text-secondary: #667085;
+  --color-success: #16A34A;
+  --color-error: #DC2626;
+  --color-ivory: #F7F8FC;
+  --color-ivory-soft: #EEF1F7;
+  --color-muted: #667085;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: #F7F8FC;
+    color: #101828;
+    overflow-x: clip;
+    min-width: 320px;
+    transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .dark body {
+    background-color: #071426;
+    color: #F7F8FC;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+    font-family: var(--font-display);
+  }
+
+  /* Prevent accidental horizontal overflow from embedded SVGs or images */
+  img, svg {
+    max-width: 100%;
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.btn-gold-gradient {
+  background: linear-gradient(135deg, #E8B73E 0%, #F9D978 100%);
+  color: #071426;
+  box-shadow: 0 4px 14px -4px rgba(232, 183, 62, 0.45);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-gold-gradient:hover {
+  filter: brightness(1.04);
+  box-shadow: 0 8px 20px -6px rgba(232, 183, 62, 0.55);
+}
+
+.btn-gold-gradient:active {
+  transform: translateY(1px);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth reduced motion respect */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Subtle luxury scrollbars */
+.subtle-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.subtle-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.subtle-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(7, 20, 38, 0.2);
+  border-radius: 9999px;
+}
+
+.dark .subtle-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(232, 183, 62, 0.35);
+}
+
+/* Safe area padding for mobile notched devices and bottom navigation */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-nav-safe {
+  padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Content visibility helper for long below-the-fold sections */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+
+/* Skeleton shimmer */
+@keyframes skeletonPulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+.skeleton {
+  animation: skeletonPulse 1.6s ease-in-out infinite;
+}

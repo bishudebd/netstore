@@ -1,0 +1,1025 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import fs from 'node:fs';
+import { z } from 'zod';
+import { GoogleGenAI } from '@google/genai';
+import { createServer as createViteServer } from 'vite';
+import { SERVER_CATALOG, calculateServerTotals } from './src/server/pricing.ts';
+import { generateBrandedA4Pdf } from './src/server/pdfEngine.ts';
+import { isPreviewHost, isRouteGone, parsePathToRoute, resolveRedirect } from './src/shared/routes.ts';
+import { generateRobotsTxt, generateSitemapXml } from './src/shared/seo.ts';
+import { renderGoneHtml, renderSsrHtml } from './src/shared/ssrRenderer.ts';
+
+const PORT = Number(process.env.PORT || 3000);
+const NODE_ENV = process.env.NODE_ENV || 'development';
+const STORE_MODE = (process.env.STORE_MODE || 'demo').toLowerCase(); // 'demo' | 'test' | 'live'
+const APP_URL = process.env.SITE_URL || process.env.APP_URL || `http://localhost:${PORT}`;
+
+// Server-side signing secret (ephemeral fallback if unset in dev/preview)
+const DOWNLOAD_SIGNING_SECRET =
+  process.env.DOWNLOAD_SIGNING_SECRET && process.env.DOWNLOAD_SIGNING_SECRET.length >= 16
+    ? process.env.DOWNLOAD_SIGNING_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || '';
+const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
+const RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+
+// Shared Gemini client initialized per gemini-api guidelines
+const ai = GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+// In-memory stores for idempotency & lightweight preview state
+const processedWebhookEvents = new Set<string>();
+const pendingServerOrders = new Map<
+  string,
+  {
+    orderId: string;
+    totalPaise: number;
+    subtotalPaise: number;
+    discountPaise: number;
+    taxPaise: number;
+    items: { productId: string; title: string; pricePaise: number; fileFormat: string; version: string }[];
+    userEmail: string;
+    userName: string;
+    razorpayOrderId: string;
+    mode: string;
+    createdAt: string;
+    status: 'pending' | 'captured' | 'failed';
+  }
+>();
+
+// Runtime dynamic slug redirect maps & HTTP 410 Gone paths (supplement src/shared/routes.ts)
+const dynamicProductRedirects = new Map<string, string>();
+const dynamicCategoryRedirects = new Map<string, string>();
+const dynamicGonePaths = new Set<string>();
+
+const STATIC_ASSET_EXT_RE =
+  /\.(js|mjs|cjs|css|map|png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|eot|otf|pdf|json|webmanifest|xml|txt|mp4|webm|wasm)$/i;
+
+function getRequestBaseUrl(req: Request): string {
+  const configured = (process.env.SITE_URL || process.env.APP_URL || '').trim();
+  if (configured && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(configured)) {
+    return configured.replace(/\/+$/, '');
+  }
+  const protoHeader = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim();
+  const proto = protoHeader || req.protocol || 'http';
+  const hostHeader = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim();
+  const host = hostHeader || req.headers.host || `localhost:${PORT}`;
+  return `${proto}://${host}`.replace(/\/+$/, '');
+}
+
+// Lightweight sliding-window rate limiter per IP + bucket
+const rateBuckets = new Map<string, number[]>();
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const timestamps = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (timestamps.length >= maxRequests) return false;
+  timestamps.push(now);
+  rateBuckets.set(key, timestamps);
+  return true;
+}
+
+function getClientIp(req: Request): string {
+  return (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function signDownloadToken(payload: {
+  productId: string;
+  orderId: string;
+  watermarkRef: string;
+  exp: number;
+}): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', DOWNLOAD_SIGNING_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyDownloadToken(token: string): {
+  productId: string;
+  orderId: string;
+  watermarkRef: string;
+  exp: number;
+} | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expected = crypto
+    .createHmac('sha256', DOWNLOAD_SIGNING_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  if (!timingSafeEqualHex(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function maskEmail(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return 'verified-buyer';
+  return `${local.slice(0, Math.min(3, local.length))}***@${domain}`;
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Baseline security headers (avoid X-Frame-Options so AI Studio iframe works)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy-Report-Only',
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://apis.google.com https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.googleapis.com https://*.firebaseio.com https://*.supabase.co; frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com;"
+    );
+    const reqHost = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() || req.headers.host || '';
+    if (isPreviewHost(reqHost)) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+    next();
+  });
+
+  // Raw-body route for Razorpay webhooks MUST come before express.json()
+  app.post(
+    '/api/webhooks/razorpay',
+    express.raw({ type: 'application/json', limit: '512kb' }),
+    (req: Request, res: Response) => {
+      const signature = req.headers['x-razorpay-signature'];
+      const eventId = (req.headers['x-razorpay-event-id'] as string) || '';
+
+      if (!RAZORPAY_WEBHOOK_SECRET) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Webhook secret not configured on server. Set RAZORPAY_WEBHOOK_SECRET in Settings > Secrets.',
+        });
+      }
+
+      if (typeof signature !== 'string' || !Buffer.isBuffer(req.body)) {
+        return res.status(400).json({ ok: false, error: 'Missing webhook signature or raw body.' });
+      }
+
+      const expectedSig = crypto
+        .createHmac('sha256', RAZORPAY_WEBHOOK_SECRET)
+        .update(req.body)
+        .digest('hex');
+
+      if (!timingSafeEqualHex(signature, expectedSig)) {
+        return res.status(401).json({ ok: false, error: 'Invalid webhook signature.' });
+      }
+
+      if (eventId && processedWebhookEvents.has(eventId)) {
+        return res.status(200).json({ ok: true, duplicate: true });
+      }
+      if (eventId) processedWebhookEvents.add(eventId);
+
+      try {
+        const event = JSON.parse(req.body.toString('utf8'));
+        const eventType = event?.event || 'unknown';
+        const entityOrderId = event?.payload?.payment?.entity?.order_id;
+        if (eventType === 'payment.captured' && entityOrderId) {
+          for (const order of pendingServerOrders.values()) {
+            if (order.razorpayOrderId === entityOrderId) {
+              order.status = 'captured';
+            }
+          }
+        }
+        return res.status(200).json({ ok: true, received: eventType });
+      } catch {
+        return res.status(400).json({ ok: false, error: 'Malformed webhook payload.' });
+      }
+    }
+  );
+
+  // JSON parsing for standard API endpoints
+  app.use(express.json({ limit: '1mb' }));
+
+  // ---------------------------------------------------------------------------
+  // Dynamic SEO Routes (Sitemap, Robots, Slug Redirect Registry)
+  // ---------------------------------------------------------------------------
+  app.get('/sitemap.xml', (req: Request, res: Response) => {
+    const base = getRequestBaseUrl(req);
+    const xml = generateSitemapXml(base);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
+    res.send(xml);
+  });
+
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    const base = getRequestBaseUrl(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
+    res.send(generateRobotsTxt(base));
+  });
+
+  const redirectSchema = z.object({
+    type: z.enum(['product', 'category', 'gone']),
+    oldSlug: z.string().min(1).max(180).regex(/^[a-z0-9/-]+$/i),
+    newSlug: z.string().min(1).max(160).regex(/^[a-z0-9-]+$/i).optional(),
+    status: z.union([z.literal(301), z.literal(410)]).optional(),
+  });
+
+  app.get('/api/seo/redirects', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      products: Object.fromEntries(dynamicProductRedirects),
+      categories: Object.fromEntries(dynamicCategoryRedirects),
+      gone: Array.from(dynamicGonePaths),
+    });
+  });
+
+  app.post('/api/seo/redirects', (req: Request, res: Response) => {
+    const parsed = redirectSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Provide valid lowercase slug values for type, oldSlug, and (for 301) newSlug.' });
+    }
+    const oldSlug = parsed.data.oldSlug.toLowerCase().replace(/^\/+|\/+$/g, '');
+    if (!oldSlug) {
+      return res.status(400).json({ ok: false, error: 'Invalid oldSlug path.' });
+    }
+    if (parsed.data.type === 'gone' || parsed.data.status === 410) {
+      const gonePath = `/${oldSlug}`;
+      dynamicGonePaths.add(gonePath);
+      return res.json({
+        ok: true,
+        redirect: { from: gonePath, to: null, status: 410 },
+      });
+    }
+    const newSlug = (parsed.data.newSlug || '').toLowerCase();
+    if (!newSlug || oldSlug === newSlug) {
+      return res.status(400).json({ ok: false, error: 'Provide a different newSlug for 301 redirects.' });
+    }
+    if (parsed.data.type === 'product') {
+      dynamicProductRedirects.set(oldSlug, newSlug);
+    } else {
+      dynamicCategoryRedirects.set(oldSlug, newSlug);
+    }
+    return res.json({
+      ok: true,
+      redirect: {
+        from: `/${parsed.data.type}/${oldSlug}`,
+        to: `/${parsed.data.type}/${newSlug}`,
+        status: 301,
+      },
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Health & Integration Status (booleans only — NEVER leaks secrets)
+  // ---------------------------------------------------------------------------
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      service: 'NEToday Digital Store API',
+      mode: STORE_MODE,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/integrations/status', (_req: Request, res: Response) => {
+    const errors: string[] = [];
+    const supabaseConfigured = Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const razorpayConfigured = Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET);
+    const webhookSecretConfigured = Boolean(RAZORPAY_WEBHOOK_SECRET);
+    const geminiConfigured = Boolean(GEMINI_API_KEY);
+    const cronProtected = Boolean(process.env.CRON_SECRET);
+    const rzpMode = (process.env.RAZORPAY_MODE || 'test').toLowerCase();
+
+    if (!supabaseConfigured) errors.push('Supabase production bindings (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) are ready in wrangler.jsonc / .dev.vars.example.');
+    if (!razorpayConfigured) errors.push('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are not set (Demo Mode simulator active).');
+    if (!webhookSecretConfigured) errors.push('RAZORPAY_WEBHOOK_SECRET is required before enabling live webhooks.');
+    if (!geminiConfigured) errors.push('GEMINI_API_KEY is not configured.');
+    if (!cronProtected) errors.push('CRON_SECRET is not set for manual cron route authentication.');
+    if (STORE_MODE === 'live' && rzpMode !== 'live') errors.push('STORE_MODE=live requires RAZORPAY_MODE=live.');
+
+    res.json({
+      runtime: 'local-preview (Cloudflare Worker ready at worker/index.ts)',
+      storeMode: STORE_MODE,
+      supabaseConfigured,
+      supabasePublishableSet: Boolean(process.env.SUPABASE_PUBLISHABLE_KEY),
+      razorpayConfigured,
+      razorpayMode: rzpMode,
+      webhookSecretConfigured,
+      geminiConfigured,
+      emailProvider: process.env.EMAIL_PROVIDER || 'resend/brevo',
+      emailConfigured: Boolean(
+        process.env.EMAIL_PROVIDER_API_KEY ||
+          (process.env.EMAIL_PROVIDER &&
+            process.env.EMAIL_PROVIDER !== 'disabled' &&
+            (process.env.APPS_SCRIPT_EMAIL_WEBHOOK_URL || process.env.EMAIL_API_KEY))
+      ),
+      storageAdapter: supabaseConfigured ? 'supabase_private_storage' : (process.env.STORAGE_ADAPTER || 'local_sample'),
+      privateBucket: process.env.SUPABASE_PRIVATE_BUCKET || 'paid-pdfs',
+      webhookUrl: `${APP_URL.replace(/\/$/, '')}/api/webhooks/razorpay`,
+      cronSchedules: ['0 18 * * * (Daily Report 23:30 IST)', '*/30 * * * * (Reconcile & Email)', '0 * * * * (Health)'],
+      cronProtected,
+      firebaseConfigured: fs.existsSync(path.resolve(process.cwd(), 'firebase-applet-config.json')),
+      r2Bound: Boolean(process.env.STORAGE_ADAPTER === 'r2' && process.env.STORAGE_BUCKET),
+      turnstileConfigured: Boolean(process.env.TURNSTILE_SECRET_KEY && process.env.PUBLIC_TURNSTILE_SITE_KEY),
+      resendConfigured: Boolean(process.env.RESEND_API_KEY),
+      ga4Configured: Boolean(process.env.PUBLIC_GA_MEASUREMENT_ID || process.env.VITE_GA4_MEASUREMENT_ID),
+      gscConfigured: Boolean(process.env.VITE_GSC_VERIFICATION),
+      errors,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Server-Validated Pricing & Coupon Preview
+  // ---------------------------------------------------------------------------
+  const priceQuoteSchema = z.object({
+    productIds: z.array(z.string().min(1).max(80)).min(1).max(20),
+    couponCode: z.string().max(40).optional(),
+    gstEnabled: z.boolean().optional(),
+    gstRatePercent: z.number().min(0).max(28).optional(),
+  });
+
+  app.post('/api/checkout/quote', (req: Request, res: Response) => {
+    const parsed = priceQuoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Invalid cart payload.' });
+    }
+    const result = calculateServerTotals(
+      parsed.data.productIds,
+      parsed.data.couponCode,
+      Boolean(parsed.data.gstEnabled),
+      parsed.data.gstRatePercent || 0
+    );
+    if (result.error) {
+      return res.status(400).json({ ok: false, error: result.error, quote: result });
+    }
+    return res.json({ ok: true, quote: result });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Create Order (Server Calculates Totals — Never Trusts Browser Prices)
+  // ---------------------------------------------------------------------------
+  const createOrderSchema = z.object({
+    productIds: z.array(z.string().min(1).max(80)).min(1).max(20),
+    couponCode: z.string().max(40).optional(),
+    customerName: z.string().min(2).max(120),
+    customerEmail: z.string().email().max(160),
+    customerPhone: z.string().max(32).optional(),
+    customerState: z.string().max(80).optional(),
+    acceptedTerms: z.literal(true),
+  });
+
+  app.post('/api/checkout/create-order', async (req: Request, res: Response) => {
+    if (!checkRateLimit(`order:${getClientIp(req)}`, 20, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Too many order attempts. Please wait a minute.' });
+    }
+
+    const parsed = createOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Please complete all required billing details and accept terms.',
+      });
+    }
+
+    const quote = calculateServerTotals(parsed.data.productIds, parsed.data.couponCode);
+    if (quote.error) {
+      return res.status(400).json({ ok: false, error: quote.error });
+    }
+
+    const seq = Math.floor(1050 + Math.random() * 8900);
+    const orderId = `ORD-NT-${new Date().getFullYear()}-${seq}`;
+    const invoiceNumber = `INV-NT-${String(new Date().getFullYear()).slice(-2)}-${seq}`;
+
+    // Zero-value order for free resources — bypasses Razorpay cleanly
+    if (quote.totalPaise === 0) {
+      pendingServerOrders.set(orderId, {
+        orderId,
+        totalPaise: 0,
+        subtotalPaise: 0,
+        discountPaise: 0,
+        taxPaise: 0,
+        items: quote.items,
+        userEmail: parsed.data.customerEmail,
+        userName: parsed.data.customerName,
+        razorpayOrderId: 'FREE_ZERO_VALUE',
+        mode: STORE_MODE,
+        createdAt: new Date().toISOString(),
+        status: 'captured',
+      });
+
+      return res.json({
+        ok: true,
+        freeOrder: true,
+        orderId,
+        invoiceNumber,
+        currency: 'INR',
+        mode: STORE_MODE,
+        quote,
+        paymentStatus: 'captured',
+      });
+    }
+
+    // If Razorpay credentials exist on server, create a real Razorpay order
+    if (RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET) {
+      try {
+        const authHeader = Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64');
+        const rzRes = await fetch('https://api.razorpay.com/v1/orders', {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${authHeader}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            amount: quote.totalPaise,
+            currency: 'INR',
+            receipt: orderId,
+            notes: { store: 'NEToday Digital Store', customer: parsed.data.customerEmail },
+          }),
+        });
+        const rzData = (await rzRes.json()) as { id?: string; error?: { description?: string } };
+        if (!rzRes.ok || !rzData.id) {
+          return res.status(502).json({
+            ok: false,
+            error: rzData?.error?.description || 'Failed to create Razorpay order.',
+          });
+        }
+
+        pendingServerOrders.set(orderId, {
+          orderId,
+          totalPaise: quote.totalPaise,
+          subtotalPaise: quote.subtotalPaise,
+          discountPaise: quote.discountPaise,
+          taxPaise: quote.taxPaise,
+          items: quote.items,
+          userEmail: parsed.data.customerEmail,
+          userName: parsed.data.customerName,
+          razorpayOrderId: rzData.id,
+          mode: (process.env.RAZORPAY_MODE || 'test').toLowerCase(),
+          createdAt: new Date().toISOString(),
+          status: 'pending',
+        });
+
+        return res.json({
+          ok: true,
+          freeOrder: false,
+          orderId,
+          invoiceNumber,
+          razorpayOrderId: rzData.id,
+          razorpayKeyId: RAZORPAY_KEY_ID,
+          amountPaise: quote.totalPaise,
+          currency: 'INR',
+          mode: (process.env.RAZORPAY_MODE || 'test').toLowerCase(),
+          quote,
+        });
+      } catch {
+        return res.status(502).json({ ok: false, error: 'Unable to reach Razorpay API.' });
+      }
+    }
+
+    // Fallback in Demo Mode ONLY (never simulate in live mode)
+    if (STORE_MODE === 'live') {
+      return res.status(503).json({
+        ok: false,
+        error: 'Live payments require RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET configured on server.',
+      });
+    }
+
+    const demoRazorpayOrderId = `order_demo_${seq}`;
+    pendingServerOrders.set(orderId, {
+      orderId,
+      totalPaise: quote.totalPaise,
+      subtotalPaise: quote.subtotalPaise,
+      discountPaise: quote.discountPaise,
+      taxPaise: quote.taxPaise,
+      items: quote.items,
+      userEmail: parsed.data.customerEmail,
+      userName: parsed.data.customerName,
+      razorpayOrderId: demoRazorpayOrderId,
+      mode: 'demo',
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+    });
+
+    return res.json({
+      ok: true,
+      freeOrder: false,
+      orderId,
+      invoiceNumber,
+      razorpayOrderId: demoRazorpayOrderId,
+      amountPaise: quote.totalPaise,
+      currency: 'INR',
+      mode: 'demo',
+      quote,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Verify Payment Signature (Real HMAC in test/live, isolated simulation in demo)
+  // ---------------------------------------------------------------------------
+  const verifyPaymentSchema = z.object({
+    orderId: z.string().min(3).max(80),
+    razorpayOrderId: z.string().max(100).optional(),
+    razorpayPaymentId: z.string().max(100).optional(),
+    razorpaySignature: z.string().max(200).optional(),
+    demoOutcome: z.enum(['success', 'failed']).optional(),
+  });
+
+  app.post('/api/checkout/verify-payment', (req: Request, res: Response) => {
+    const parsed = verifyPaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Invalid verification payload.' });
+    }
+
+    const order = pendingServerOrders.get(parsed.data.orderId);
+    if (!order) {
+      return res.status(404).json({ ok: false, error: 'Order not found on server.' });
+    }
+
+    if (order.mode === 'demo' && STORE_MODE !== 'live') {
+      if (parsed.data.demoOutcome === 'failed') {
+        order.status = 'failed';
+        return res.json({ ok: true, paymentStatus: 'failed', mode: 'demo', orderId: order.orderId });
+      }
+      order.status = 'captured';
+      return res.json({
+        ok: true,
+        paymentStatus: 'captured',
+        mode: 'demo',
+        orderId: order.orderId,
+        razorpayPaymentId: `pay_demo_${Date.now()}`,
+      });
+    }
+
+    // Strict real Razorpay HMAC-SHA256 verification
+    if (!RAZORPAY_KEY_SECRET || !parsed.data.razorpayOrderId || !parsed.data.razorpayPaymentId || !parsed.data.razorpaySignature) {
+      return res.status(400).json({ ok: false, error: 'Missing Razorpay payment signature fields.' });
+    }
+    if (parsed.data.razorpayOrderId !== order.razorpayOrderId) {
+      return res.status(400).json({ ok: false, error: 'Razorpay order ID mismatch.' });
+    }
+
+    const expected = crypto
+      .createHmac('sha256', RAZORPAY_KEY_SECRET)
+      .update(`${parsed.data.razorpayOrderId}|${parsed.data.razorpayPaymentId}`)
+      .digest('hex');
+
+    if (!timingSafeEqualHex(parsed.data.razorpaySignature, expected)) {
+      order.status = 'failed';
+      return res.status(401).json({ ok: false, error: 'Payment signature verification failed.' });
+    }
+
+    order.status = 'captured';
+    return res.json({
+      ok: true,
+      paymentStatus: 'captured',
+      mode: order.mode,
+      orderId: order.orderId,
+      razorpayPaymentId: parsed.data.razorpayPaymentId,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Short-Lived Signed PDF Download Delivery (5–10 Minute TTL)
+  // ---------------------------------------------------------------------------
+  const downloadTokenSchema = z.object({
+    productId: z.string().min(1).max(80),
+    orderId: z.string().min(1).max(80),
+    buyerEmail: z.string().email().max(160),
+    ttlMinutes: z.number().min(5).max(10).optional(),
+  });
+
+  app.post('/api/downloads/request-token', (req: Request, res: Response) => {
+    if (!checkRateLimit(`dl:${getClientIp(req)}`, 30, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Too many download requests. Please wait briefly.' });
+    }
+
+    const parsed = downloadTokenSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Invalid download request.' });
+    }
+
+    const product = SERVER_CATALOG.find((p) => p.id === parsed.data.productId);
+    if (!product) {
+      return res.status(404).json({ ok: false, error: 'Requested digital product was not found.' });
+    }
+
+    const ttlMinutes = parsed.data.ttlMinutes ?? 8;
+    const exp = Date.now() + ttlMinutes * 60_000;
+    const watermarkRef = `${parsed.data.orderId} | ${maskEmail(parsed.data.buyerEmail)}`;
+    const token = signDownloadToken({
+      productId: product.id,
+      orderId: parsed.data.orderId,
+      watermarkRef,
+      exp,
+    });
+
+    return res.json({
+      ok: true,
+      downloadUrl: `/api/downloads/file/${encodeURIComponent(token)}`,
+      expiresAt: new Date(exp).toISOString(),
+      ttlMinutes,
+      watermarkRef,
+    });
+  });
+
+  app.get('/api/downloads/file/:token', async (req: Request, res: Response) => {
+    const rawToken = req.params.token;
+    if (typeof rawToken !== 'string') {
+      return res.status(400).send('Invalid download token.');
+    }
+
+    const verified = verifyDownloadToken(decodeURIComponent(rawToken));
+    if (!verified) {
+      return res.status(403).send('Download link is invalid or has expired (links stay valid for 5–10 minutes).');
+    }
+
+    const product = SERVER_CATALOG.find((p) => p.id === verified.productId);
+    if (!product) {
+      return res.status(404).send('Digital file not found.');
+    }
+
+    try {
+      const pdfBytes = await generateBrandedA4Pdf({
+        title: product.title,
+        subtitle: `${product.category} — ${product.fileFormat} (${product.pages} planned pages)`,
+        category: product.category,
+        version: product.version,
+        orderId: verified.orderId,
+        watermarkRef: verified.watermarkRef,
+        tableOfContents: product.tableOfContents,
+        isSample: STORE_MODE === 'demo' || product.version.includes('demo'),
+        sections: [
+          {
+            heading: 'Edition Preview Notice',
+            body: product.samplePreviewNote,
+          },
+          {
+            heading: 'Syllabus & Verification Workflow',
+            body: 'Before releasing paid examinations, MCQs, or current affairs digests to customers, NEToday Digital Store requires editorial source checks, duplicate detection, and manual sign-off inside the Product Review Queue.',
+          },
+        ],
+        mcqs:
+          product.id === 'prod-tripura-gk-500'
+            ? [
+                {
+                  q: '[Sample Format] Which city is the state capital of Tripura?',
+                  options: ['Dharmanagar', 'Agartala', 'Udaipur', 'Ambassa'],
+                  answerIndex: 1,
+                  explanation: 'Agartala is the capital city of Tripura in West Tripura district.',
+                  source: 'Official Tripura State Portal (Demo Sample)',
+                },
+              ]
+            : undefined,
+      });
+
+      const safeFilename = `${product.slug}-${product.version}.pdf`.replace(/[^a-zA-Z0-9._-]/g, '-');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+      res.send(Buffer.from(pdfBytes));
+    } catch (err) {
+      console.error('PDF generation failed:', err);
+      res.status(500).send('Unable to generate PDF document.');
+    }
+  });
+
+  // Preview generator for AI Product Studio drafts (downloads real PDF draft)
+  const previewPdfSchema = z.object({
+    title: z.string().min(2).max(160),
+    category: z.string().min(2).max(100),
+    content: z.string().min(10).max(20000),
+  });
+
+  app.post('/api/pdf/preview', async (req: Request, res: Response) => {
+    const parsed = previewPdfSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Invalid PDF preview payload.' });
+    }
+    try {
+      const paragraphs = parsed.data.content
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .slice(0, 12);
+
+      const pdfBytes = await generateBrandedA4Pdf({
+        title: parsed.data.title,
+        subtitle: 'AI Product Studio Draft — Requires Human Editorial Verification Before Publication',
+        category: parsed.data.category,
+        version: 'draft-preview',
+        orderId: 'ADMIN-PREVIEW',
+        watermarkRef: 'INTERNAL DRAFT | NOT FOR SALE',
+        tableOfContents: paragraphs.slice(0, 6).map((_, i) => `Section ${i + 1}: Draft Content`),
+        sections: paragraphs.map((p, i) => ({
+          heading: `Section ${i + 1}`,
+          body: p.replace(/[#*`]/g, ''),
+        })),
+        isSample: true,
+      });
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="netoday-draft-preview.pdf"');
+      res.send(Buffer.from(pdfBytes));
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to render PDF preview.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // AI Product Studio (Server-Side Google Gemini Interactions API)
+  // ---------------------------------------------------------------------------
+  const aiStudioSchema = z.object({
+    contentType: z.enum([
+      'ebook_outline',
+      'mcq_set',
+      'study_notes',
+      'resume_template',
+      'exam_guide',
+      'product_description',
+      'seo_metadata',
+      'blog_article',
+      'social_caption',
+      'promo_email',
+      'cover_prompt',
+    ]),
+    topic: z.string().min(3).max(200),
+    syllabus: z.string().max(1000).optional(),
+    audience: z.string().max(160).optional(),
+    language: z.enum(['English', 'Bengali', 'Hindi', 'Kokborok']).optional(),
+  });
+
+  app.post('/api/ai/generate', async (req: Request, res: Response) => {
+    if (!checkRateLimit(`ai:${getClientIp(req)}`, 15, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'AI generation rate limit reached. Try again shortly.' });
+    }
+
+    const parsed = aiStudioSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Please enter a valid topic and product type.' });
+    }
+
+    if (!ai) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+    }
+
+    const { contentType, topic, syllabus, audience, language = 'English' } = parsed.data;
+    const typeLabels: Record<string, string> = {
+      ebook_outline: 'Structured E-Book Chapter Outline',
+      mcq_set: '5 Clearly Marked Draft Practice MCQs with Answer Keys, Explanations, and Source Notes to Verify',
+      study_notes: 'Concise Revision Study Notes',
+      resume_template: 'ATS-Friendly Resume Template Outline & Bullet Tips',
+      exam_guide: 'Complete Exam Preparation Guide Roadmap',
+      product_description: 'E-Commerce Product Short & Full Description',
+      seo_metadata: 'SEO Title (<=60 chars), Meta Description (<=155 chars), Slug & Keywords',
+      blog_article: 'Original Informational Blog Article Draft',
+      social_caption: 'Social Media Launch Caption (professional, no hype)',
+      promo_email: 'Consent-Based Promotional Email Draft (with unsubscribe reminder)',
+      cover_prompt: 'Minimalist Editorial Book Cover Design Prompt',
+    };
+
+    const prompt = [
+      `Content type: ${typeLabels[contentType]}`,
+      `Topic: ${topic}`,
+      `Target audience: ${audience || 'Tripura, Northeast India, and Indian competitive exam aspirants'}`,
+      `Language: ${language}`,
+      syllabus ? `Syllabus / requirements: ${syllabus}` : '',
+      'Include a clear "Editorial Verification Checklist" at the end listing factual claims and official sources that a human reviewer must verify before publishing.',
+      'Do NOT copy copyrighted books or fabricate official government recruitment dates.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'You are the editorial assistant for NEToday Digital Store (operated by BorokFy Technologies, Agartala, Tripura). Write clear, accurate, structured educational drafts in plain prose and markdown headings. Always flag facts, exam patterns, and dates for human review.',
+        input: prompt,
+        store: false,
+      });
+
+      const text = interaction.output_text?.trim();
+      if (!text) {
+        return res.status(502).json({ ok: false, error: 'Model returned an empty draft. Please retry.' });
+      }
+
+      // Simple duplicate line check for MCQs
+      const lines = text.split('\n').map((l) => l.trim().toLowerCase()).filter((l) => l.startsWith('q') && l.length > 20);
+      const uniqueLines = new Set(lines);
+      const duplicateWarnings = lines.length - uniqueLines.size;
+
+      return res.json({
+        ok: true,
+        draft: text,
+        duplicateWarnings,
+        status: 'under_review',
+        requiresHumanApproval: true,
+        modelUsed: 'gemini-helium',
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Gemini request failed.';
+      return res.status(502).json({ ok: false, error: msg });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // AI Customer Support Assistant (Grounded in Approved Store Policies)
+  // ---------------------------------------------------------------------------
+  const aiSupportSchema = z.object({
+    question: z.string().min(3).max(500),
+  });
+
+  app.post('/api/ai/support', async (req: Request, res: Response) => {
+    if (!checkRateLimit(`support:${getClientIp(req)}`, 20, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Please wait a moment before sending another question.' });
+    }
+    const parsed = aiSupportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Please enter a short question.' });
+    }
+    if (!ai) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Support assistant is unavailable until GEMINI_API_KEY is configured.',
+      });
+    }
+
+    const qLower = parsed.data.question.toLowerCase();
+    const escalate =
+      qLower.includes('refund') ||
+      qLower.includes('chargeback') ||
+      qLower.includes('legal') ||
+      qLower.includes('deducted') ||
+      qLower.includes('scam');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'You are the customer support guide for NEToday Digital Store by BorokFy Technologies (support@netoday.in, Agartala, Tripura). Answer concisely (2–4 sentences) using ONLY these approved facts: (1) Downloads unlock immediately inside Account -> My Downloads after verified payment. (2) Signed links expire in 5–10 minutes with a default limit of 5 downloads. (3) Paid PDFs are never sent as email attachments. (4) Demo Mode simulates checkout without real charges. (5) Downloaded PDFs cannot be remotely deleted; refunds revoke future access. (6) You CANNOT approve refunds, change prices, or make financial promises — always tell customers to open a support ticket for human review on payment/refund/legal issues.',
+        input: parsed.data.question,
+        store: false,
+      });
+
+      return res.json({
+        ok: true,
+        reply: interaction.output_text?.trim() || 'Please submit a support ticket so our team can help you directly.',
+        escalateToHuman: escalate,
+      });
+    } catch (error) {
+      return res.status(502).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Unable to reach support assistant.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Frontend Serving with SSR, 301 Redirects & True HTTP 404 Responses
+  // ---------------------------------------------------------------------------
+  const isDev = NODE_ENV !== 'production';
+  const vite = isDev
+    ? await createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: 'custom',
+        plugins: [
+          {
+            name: 'disable-hmr-websocket-connect',
+            apply: 'serve',
+            enforce: 'post',
+            transform(code, id) {
+              if (id.includes('vite/dist/client/client.mjs')) {
+                return code
+                  .replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR WebSocket disabled in middleware mode */'
+                  )
+                  .replace(
+                    'else throw new SendBeforeConnectError("send was called before connect");',
+                    'else return;'
+                  )
+                  .replace(
+                    'else throw new SendBeforeConnectError("invoke was called before connect");',
+                    'else return;'
+                  );
+              }
+              return null;
+            },
+          },
+        ],
+      })
+    : null;
+
+  if (vite) {
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir, { index: false }));
+  }
+
+  const knownProductSlugs = new Set(SERVER_CATALOG.map((p) => p.slug));
+
+  app.use(async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const pathname = req.path;
+
+    // Never intercept API endpoints, Vite internals, or missing static asset files
+    if (
+      pathname.startsWith('/api/') ||
+      pathname.startsWith('/@vite/') ||
+      pathname.startsWith('/@fs/') ||
+      pathname.startsWith('/@id/') ||
+      pathname.startsWith('/src/') ||
+      pathname.startsWith('/node_modules/')
+    ) {
+      return next();
+    }
+
+    if (STATIC_ASSET_EXT_RE.test(pathname)) {
+      return res.status(404).type('text/plain').send('Asset not found');
+    }
+
+    const qIdx = req.originalUrl.indexOf('?');
+    const search = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+
+    // 1. Permanent 301 redirects for trailing slashes, legacy aliases, & changed slugs
+    const redirectTarget = resolveRedirect(
+      pathname,
+      search,
+      Object.fromEntries(dynamicProductRedirects),
+      Object.fromEntries(dynamicCategoryRedirects),
+      knownProductSlugs
+    );
+    if (redirectTarget) {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.redirect(301, redirectTarget);
+    }
+
+    // 2. Render HTTP 410 Gone or full SSR HTML with unique title, meta, self-referencing canonical, & JSON-LD
+    try {
+      const templatePath = vite
+        ? path.resolve(process.cwd(), 'index.html')
+        : path.resolve(process.cwd(), 'dist', 'index.html');
+      let template = fs.readFileSync(templatePath, 'utf-8');
+      if (vite) {
+        template = await vite.transformIndexHtml(req.originalUrl, template);
+      }
+
+      const baseUrl = getRequestBaseUrl(req);
+      if (isRouteGone(pathname, dynamicGonePaths)) {
+        const gone = renderGoneHtml(template, pathname, baseUrl);
+        res.status(410);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return req.method === 'HEAD' ? res.end() : res.send(gone.html);
+      }
+
+      const route = parsePathToRoute(pathname, search);
+      const { html, status } = renderSsrHtml(template, route, baseUrl);
+
+      res.status(status);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      if (req.method === 'HEAD') {
+        return res.end();
+      }
+      return res.send(html);
+    } catch (err) {
+      if (vite && err instanceof Error) {
+        vite.ssrFixStacktrace(err);
+      }
+      return next(err);
+    }
+  });
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NEToday Digital Store server listening on http://localhost:${PORT} (mode: ${STORE_MODE})`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

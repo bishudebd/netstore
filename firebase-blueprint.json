@@ -1,0 +1,250 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated customer or staff profile with PII isolated to owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "state": { "type": "string", "maxLength": 80 },
+        "emailVerified": { "type": "boolean" },
+        "marketingConsent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName"]
+    },
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Server/Super Admin managed RBAC assignment document keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": {
+          "type": "string",
+          "enum": [
+            "super_admin",
+            "admin",
+            "product_editor",
+            "content_reviewer",
+            "marketing_manager",
+            "customer_support",
+            "finance_manager",
+            "customer"
+          ]
+        },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Storefront exam and resource category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "slug": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9\\-]+$" },
+        "description": { "type": "string", "maxLength": 400 },
+        "order": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "disabled", "archived"] }
+      },
+      "required": ["id", "name", "slug", "order", "status"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Public digital product metadata (never contains private downloadable file URLs).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 180 },
+        "slug": { "type": "string", "maxLength": 160, "pattern": "^[a-z0-9\\-]+$" },
+        "categoryId": { "type": "string", "maxLength": 80 },
+        "shortDescription": { "type": "string", "maxLength": 400 },
+        "regularPricePaise": { "type": "integer" },
+        "discountedPricePaise": { "type": "integer" },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "under_review", "approved", "published", "archived"]
+        },
+        "featured": { "type": "boolean" },
+        "bestseller": { "type": "boolean" },
+        "isBundle": { "type": "boolean" },
+        "isFree": { "type": "boolean" },
+        "downloadLimit": { "type": "integer" },
+        "accessDurationDays": { "type": "integer" },
+        "version": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "title", "slug", "categoryId", "regularPricePaise", "status"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order record using integer paise for monetary totals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "subtotalPaise": { "type": "integer" },
+        "discountPaise": { "type": "integer" },
+        "taxPaise": { "type": "integer" },
+        "totalPaise": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["pending", "authorized", "captured", "failed", "cancelled", "refunded", "partially_refunded", "disputed"]
+        },
+        "mode": { "type": "string", "enum": ["demo", "test", "live"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "totalPaise", "currency", "paymentStatus"]
+    },
+    "Entitlement": {
+      "title": "Entitlement",
+      "description": "Purchase download entitlement granting bounded access to a private digital file.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 80 },
+        "productId": { "type": "string", "maxLength": 80 },
+        "downloadsUsed": { "type": "integer" },
+        "downloadLimit": { "type": "integer" },
+        "revoked": { "type": "boolean" }
+      },
+      "required": ["id", "userId", "orderId", "productId", "downloadsUsed", "downloadLimit", "revoked"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Customer wishlist bookmark.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["userId", "productId"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer support enquiry or issue ticket.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "category": {
+          "type": "string",
+          "enum": ["payment_issue", "download_issue", "product_error", "refund_request", "account_issue", "general_enquiry"]
+        },
+        "subject": { "type": "string", "maxLength": 180 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved", "escalated"] }
+      },
+      "required": ["id", "userId", "category", "subject", "message", "status"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Discount coupon configuration managed by admins.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 40, "pattern": "^[A-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["percentage", "fixed"] },
+        "value": { "type": "integer" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["code", "type", "value", "active"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin audit log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 120 },
+        "target": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "target"]
+    },
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Public storefront branding and announcement settings.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 100 },
+        "announcement": { "type": "string", "maxLength": 240 },
+        "supportEmail": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["storeName"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer profile (PII restricted to owner and admins)."
+    },
+    "/roles/{userId}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "RBAC role assignments; writable only by Super Admin."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Public read storefront categories; admin write."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Public read published products; admin/editor write."
+    },
+    "/digitalFiles/{fileId}": {
+      "schema": "string",
+      "description": "Confidential private object storage keys. Client access strictly denied."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders; owner read, server/admin write."
+    },
+    "/payments/{paymentId}": {
+      "schema": "string",
+      "description": "Payment verification records; admin read only."
+    },
+    "/paymentEvents/{eventId}": {
+      "schema": "string",
+      "description": "Idempotent Razorpay webhook events; admin read only."
+    },
+    "/entitlements/{entitlementId}": {
+      "schema": { "$ref": "#/entities/Entitlement" },
+      "description": "Purchased download entitlements; owner read, server/admin write."
+    },
+    "/downloadLogs/{logId}": {
+      "schema": "string",
+      "description": "Download audit records; owner or admin read."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Coupon definitions; admin read/write."
+    },
+    "/wishlists/{wishlistId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Owner-isolated wishlist items."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support tickets; owner read/create, support/admin update."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrative audit logs; Super Admin read only."
+    },
+    "/publicSettings/{docId}": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Public storefront branding and copy settings."
+    },
+    "/websiteSettings/{docId}": {
+      "schema": "string",
+      "description": "Confidential store configuration; Super Admin only."
+    }
+  }
+}
