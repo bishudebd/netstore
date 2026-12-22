@@ -708,6 +708,108 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     });
   }
 
+  // Phase 1: Verification Centre (Supabase-backed on Cloudflare Workers)
+  if (path === '/api/admin/verifications' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) return json({ ok: true, items: [] });
+    const res = await supabaseRest<unknown[]>(env, 'verification_requests?order=created_at.desc&limit=100');
+    return json({ ok: true, items: res.ok && res.data ? res.data : [] });
+  }
+
+  if (path === '/api/admin/verifications' && method === 'POST') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: false, error: 'Supabase PostgreSQL secrets are not configured on this Worker.' }, 503);
+    }
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 160) : '';
+    if (!title) return json({ ok: false, error: 'Verification title is required.' }, 400);
+    const entityType = ['product', 'mock_test', 'page', 'media', 'staff_role'].includes(String(body?.entityType))
+      ? String(body?.entityType)
+      : 'product';
+    const row = {
+      id: `ver-${Date.now()}`,
+      entity_type: entityType,
+      entity_id: String(body?.entityId || 'general').slice(0, 80),
+      title,
+      summary: String(body?.summary || '').slice(0, 400),
+      status: 'pending',
+      requested_by: user.email,
+      review_note: '',
+    };
+    await supabaseRest(env, 'verification_requests', { method: 'POST', body: JSON.stringify(row) });
+    return json({ ok: true, item: row }, 201);
+  }
+
+  const verMatch = path.match(/^\/api\/admin\/verifications\/([a-zA-Z0-9_-]+)$/);
+  if (verMatch && method === 'PATCH') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !['super_admin', 'admin', 'content_reviewer'].includes(user.role)) {
+      return json({ ok: false, error: 'Reviewer or Admin permission required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: false, error: 'Supabase PostgreSQL secrets are not configured on this Worker.' }, 503);
+    }
+    const body = (await request.json().catch(() => null)) as { status?: string; reviewNote?: string } | null;
+    const nextStatus = String(body?.status || '');
+    if (!['pending', 'approved', 'rejected', 'restored'].includes(nextStatus)) {
+      return json({ ok: false, error: 'Invalid verification status.' }, 400);
+    }
+    const now = new Date().toISOString();
+    await supabaseRest(env, `verification_requests?id=eq.${encodeURIComponent(verMatch[1])}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        status: nextStatus,
+        reviewed_by: user.email,
+        review_note: String(body?.reviewNote || '').slice(0, 400),
+        reviewed_at: now,
+        updated_at: now,
+      }),
+    });
+    return json({ ok: true, id: verMatch[1], status: nextStatus });
+  }
+
+  // Phase 1: Admin Profile & Active Sessions
+  if (path === '/api/admin/profile' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({
+        ok: true,
+        profile: { email: user.email, displayName: user.email.split('@')[0], role: user.role, phone: '', bio: '', avatarUrl: '', twoFactorEnabled: false, sessionTimeoutMinutes: 60 },
+        sessions: [],
+        loginHistory: [],
+      });
+    }
+    const [sessRes, histRes] = await Promise.all([
+      supabaseRest<unknown[]>(env, `admin_sessions?actor_email=eq.${encodeURIComponent(user.email)}&order=last_seen_at.desc&limit=20`),
+      supabaseRest<unknown[]>(env, `security_login_logs?actor_email=eq.${encodeURIComponent(user.email)}&order=created_at.desc&limit=50`),
+    ]);
+    return json({
+      ok: true,
+      profile: {
+        email: user.email,
+        displayName: user.email.split('@')[0],
+        role: user.role,
+        phone: '',
+        bio: '',
+        avatarUrl: '',
+        twoFactorEnabled: false,
+        sessionTimeoutMinutes: 60,
+      },
+      sessions: sessRes.ok && sessRes.data ? sessRes.data : [],
+      loginHistory: histRes.ok && histRes.data ? histRes.data : [],
+    });
+  }
+
   // Secure Direct Upload URL for Admins (large PDFs bypass Worker memory limits)
   if (path === '/api/storage/upload-url' && method === 'POST') {
     const user = await verifySupabaseUser(request, env);

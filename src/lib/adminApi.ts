@@ -3,6 +3,9 @@ import {
   DEFAULT_ROLE_MATRIX,
   DEFAULT_SITE_CONFIG,
   ALL_PERMISSIONS,
+  type AdminProfileRecord,
+  type AdminSessionRecord,
+  type LoginHistoryEntry,
   type MarketingCampaign,
   type ParsedCsvQuestionRow,
   type PermissionKey,
@@ -10,6 +13,9 @@ import {
   type SecurityEventLog,
   type SiteConfig,
   type SiteRevisionRecord,
+  type VerificationEntityType,
+  type VerificationRequest,
+  type VerificationStatus,
 } from '../shared/siteBuilder';
 
 export async function buildAdminHeaders(
@@ -354,4 +360,144 @@ export async function importMockQuestionsCsv(
     duplicates: data.duplicates || [],
     errors: data.errors || [],
   };
+}
+
+export async function fetchVerifications(firebaseUser: User | null): Promise<{
+  ok: boolean;
+  items: VerificationRequest[];
+  error?: string;
+}> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch('/api/admin/verifications', { headers });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    items?: VerificationRequest[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    return { ok: false, items: [], error: data.error || 'Could not load verification queue.' };
+  }
+  return { ok: true, items: Array.isArray(data.items) ? data.items : [] };
+}
+
+export async function createVerificationRequest(
+  firebaseUser: User | null,
+  input: { entityType: VerificationEntityType; entityId: string; title: string; summary: string; requestedBy?: string }
+): Promise<{ ok: boolean; items?: VerificationRequest[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch('/api/admin/verifications', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    items?: VerificationRequest[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Failed to submit verification.' };
+  return { ok: true, items: data.items };
+}
+
+export async function reviewVerificationRequest(
+  firebaseUser: User | null,
+  id: string,
+  status: VerificationStatus,
+  reviewNote: string,
+  reviewerEmail?: string
+): Promise<{ ok: boolean; items?: VerificationRequest[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch(`/api/admin/verifications/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ status, reviewNote, reviewerEmail }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    items?: VerificationRequest[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Failed to update verification.' };
+  return { ok: true, items: data.items };
+}
+
+export async function fetchAdminProfile(firebaseUser: User | null): Promise<{
+  ok: boolean;
+  profile?: AdminProfileRecord;
+  sessions: AdminSessionRecord[];
+  loginHistory: LoginHistoryEntry[];
+  error?: string;
+}> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch('/api/admin/profile', { headers });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    profile?: AdminProfileRecord;
+    sessions?: AdminSessionRecord[];
+    loginHistory?: LoginHistoryEntry[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    return { ok: false, sessions: [], loginHistory: [], error: data.error || 'Could not load admin profile.' };
+  }
+  return {
+    ok: true,
+    profile: data.profile,
+    sessions: Array.isArray(data.sessions) ? data.sessions : [],
+    loginHistory: Array.isArray(data.loginHistory) ? data.loginHistory : [],
+  };
+}
+
+export async function updateAdminProfile(
+  firebaseUser: User | null,
+  patch: Partial<Pick<AdminProfileRecord, 'displayName' | 'phone' | 'bio' | 'avatarUrl' | 'twoFactorEnabled' | 'sessionTimeoutMinutes'>>
+): Promise<{ ok: boolean; profile?: AdminProfileRecord; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch('/api/admin/profile', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(patch),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    profile?: AdminProfileRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Could not save profile.' };
+  return { ok: true, profile: data.profile };
+}
+
+export async function revokeAdminSession(
+  firebaseUser: User | null,
+  sessionId: string
+): Promise<{ ok: boolean; sessions?: AdminSessionRecord[]; revokedCount?: number; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/revoke`, {
+    method: 'POST',
+    headers,
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    sessions?: AdminSessionRecord[];
+    revokedCount?: number;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Could not revoke session.' };
+  return { ok: true, sessions: data.sessions, revokedCount: data.revokedCount };
+}
+
+export async function recordAdminLogoutEvent(
+  firebaseUser: User | null,
+  actorEmail?: string
+): Promise<void> {
+  try {
+    const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+    await fetch('/api/admin/auth/logout-event', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ actorEmail }),
+    });
+  } catch {
+    // Non-blocking audit event during logout
+  }
 }

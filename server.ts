@@ -24,14 +24,23 @@ import {
 } from './src/shared/pdfSource.ts';
 import {
   ALL_PERMISSIONS,
+  isSafeHrefOrUrl,
   parseMockQuestionsCsv,
   sanitizeSafeText,
   validateSiteConfig,
   type MarketingCampaign,
   type PermissionKey,
   type RoleMatrix,
+  type VerificationEntityType,
+  type VerificationRequest,
+  type VerificationStatus,
 } from './src/shared/siteBuilder.ts';
-import { appendSecurityLog, loadCmsState, saveCmsState } from './src/server/cmsStore.ts';
+import {
+  appendLoginHistory,
+  appendSecurityLog,
+  loadCmsState,
+  saveCmsState,
+} from './src/server/cmsStore.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const NODE_ENV = process.env.NODE_ENV || 'development';
@@ -841,6 +850,166 @@ async function startServer() {
       duplicates: result.duplicates,
       errors: result.errors,
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 1: Verification Centre, Admin Profile, Sessions & Login History
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/verifications', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    res.setHeader('Cache-Control', 'no-store, private');
+    return res.json({ ok: true, items: state.verifications });
+  });
+
+  app.post('/api/admin/verifications', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const body = req.body || {};
+    const title = sanitizeSafeText(body.title, 160);
+    if (!title) return res.status(400).json({ ok: false, error: 'Verification title is required.' });
+    const validTypes: VerificationEntityType[] = ['product', 'mock_test', 'page', 'media', 'staff_role'];
+    const entityType: VerificationEntityType = validTypes.includes(body.entityType) ? body.entityType : 'product';
+    const item: VerificationRequest = {
+      id: `ver-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      entityType,
+      entityId: sanitizeSafeText(body.entityId, 80, 'general').replace(/[^a-zA-Z0-9_-]/g, '-'),
+      title,
+      summary: sanitizeSafeText(body.summary, 400, ''),
+      status: 'pending',
+      requestedBy: sanitizeSafeText(body.requestedBy, 120, 'staff@netoday.in'),
+      reviewNote: '',
+      createdAt: new Date().toISOString(),
+    };
+    const state = loadCmsState();
+    state.verifications.unshift(item);
+    appendSecurityLog(state, {
+      actorEmail: item.requestedBy,
+      actorRole: 'staff',
+      eventType: 'verification_submitted',
+      success: true,
+      details: `Submitted "${item.title}" (${item.entityType}) for verification.`,
+    });
+    saveCmsState(state);
+    return res.status(201).json({ ok: true, item, items: state.verifications });
+  });
+
+  app.patch('/api/admin/verifications/:id', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const id = String(req.params.id || '');
+    const nextStatus = String(req.body?.status || '') as VerificationStatus;
+    if (!['pending', 'approved', 'rejected', 'restored'].includes(nextStatus)) {
+      return res.status(400).json({ ok: false, error: 'Invalid verification status.' });
+    }
+    const state = loadCmsState();
+    const target = state.verifications.find((v) => v.id === id);
+    if (!target) return res.status(404).json({ ok: false, error: 'Verification request not found.' });
+
+    const reviewer = sanitizeSafeText(req.body?.reviewerEmail, 120, 'bishudeb@netoday.in');
+    const note = sanitizeSafeText(req.body?.reviewNote, 400, '');
+    target.status = nextStatus;
+    target.reviewedBy = reviewer;
+    target.reviewNote = note;
+    target.reviewedAt = new Date().toISOString();
+
+    appendSecurityLog(state, {
+      actorEmail: reviewer,
+      actorRole: 'super_admin',
+      eventType: `verification_${nextStatus}`,
+      success: true,
+      details: `${nextStatus.toUpperCase()} "${target.title}"${note ? ` — ${note}` : ''}`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, item: target, items: state.verifications });
+  });
+
+  app.get('/api/admin/profile', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    res.setHeader('Cache-Control', 'no-store, private');
+    return res.json({
+      ok: true,
+      profile: state.adminProfile,
+      sessions: state.adminSessions,
+      loginHistory: state.loginHistory.slice(0, 50),
+    });
+  });
+
+  app.put('/api/admin/profile', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const body = req.body || {};
+    if (body.avatarUrl !== undefined && !isSafeHrefOrUrl(body.avatarUrl)) {
+      return res.status(400).json({ ok: false, error: 'Profile photo URL must use HTTPS or a relative path.' });
+    }
+    const state = loadCmsState();
+    const timeout = Math.min(1440, Math.max(15, Number(body.sessionTimeoutMinutes) || state.adminProfile.sessionTimeoutMinutes));
+    state.adminProfile = {
+      ...state.adminProfile,
+      displayName: sanitizeSafeText(body.displayName, 80, state.adminProfile.displayName),
+      phone: sanitizeSafeText(body.phone, 32, state.adminProfile.phone),
+      bio: sanitizeSafeText(body.bio, 300, state.adminProfile.bio),
+      avatarUrl: body.avatarUrl !== undefined ? sanitizeSafeText(body.avatarUrl, 500, '') : state.adminProfile.avatarUrl,
+      twoFactorEnabled: body.twoFactorEnabled !== undefined ? Boolean(body.twoFactorEnabled) : state.adminProfile.twoFactorEnabled,
+      sessionTimeoutMinutes: timeout,
+      updatedAt: new Date().toISOString(),
+    };
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: 'admin_profile_updated',
+      success: true,
+      details: `Updated profile settings (2FA: ${state.adminProfile.twoFactorEnabled ? 'enabled' : 'disabled'}, timeout: ${timeout}m).`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, profile: state.adminProfile });
+  });
+
+  app.post('/api/admin/sessions/:id/revoke', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const id = String(req.params.id || '');
+    const state = loadCmsState();
+    const now = new Date().toISOString();
+    let count = 0;
+    state.adminSessions = state.adminSessions.map((s) => {
+      if (id === 'others' && !s.isCurrent && !s.revokedAt) {
+        count++;
+        return { ...s, revokedAt: now };
+      }
+      if (s.id === id && !s.isCurrent && !s.revokedAt) {
+        count++;
+        return { ...s, revokedAt: now };
+      }
+      return s;
+    });
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: 'admin_session_revoked',
+      success: true,
+      details: id === 'others' ? `Revoked ${count} other active session(s).` : `Revoked session ${id}.`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, sessions: state.adminSessions, revokedCount: count });
+  });
+
+  app.post('/api/admin/auth/logout-event', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const actor = sanitizeSafeText(req.body?.actorEmail, 120, state.adminProfile.email);
+    appendLoginHistory(state, {
+      actorEmail: actor,
+      deviceLabel: sanitizeSafeText(req.headers['user-agent'], 64, 'Web Browser'),
+      ipSummary: 'Current device',
+      outcome: 'logout',
+    });
+    appendSecurityLog(state, {
+      actorEmail: actor,
+      actorRole: state.adminProfile.role,
+      eventType: 'admin_logout',
+      success: true,
+      details: 'Administrator signed out securely.',
+    });
+    saveCmsState(state);
+    return res.json({ ok: true });
   });
 
   // ---------------------------------------------------------------------------

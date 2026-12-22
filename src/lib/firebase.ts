@@ -9,6 +9,7 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   updateProfile,
+  updatePassword,
   deleteUser,
   onAuthStateChanged,
   type User,
@@ -103,6 +104,7 @@ export {
   sendEmailVerification,
   sendPasswordResetEmail,
   updateProfile,
+  updatePassword,
   deleteUser,
   onAuthStateChanged,
 };

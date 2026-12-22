@@ -35,6 +35,16 @@ import {
   Megaphone,
   ShieldCheck,
   Copy,
+  FileText,
+  ListTree,
+  Image as ImageIcon,
+  FileQuestion,
+  CreditCard,
+  Bell,
+  UserCheck,
+  CheckSquare,
+  ArrowRight,
+  Activity,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { AppLink } from '../components/AppLink';
@@ -44,6 +54,13 @@ import { AdminSiteBuilder } from '../components/AdminSiteBuilder';
 import { AdminAppearancePanel } from '../components/AdminAppearancePanel';
 import { AdminMarketingPanel } from '../components/AdminMarketingPanel';
 import { AdminRbacPanel } from '../components/AdminRbacPanel';
+import { AdminVerificationPanel } from '../components/AdminVerificationPanel';
+import { AdminProfilePanel } from '../components/AdminProfilePanel';
+import { AdminQuestionBankPanel } from '../components/AdminQuestionBankPanel';
+import { AdminPaymentsPanel } from '../components/AdminPaymentsPanel';
+import { AdminPhase2Placeholder } from '../components/AdminPhase2Placeholder';
+import { fetchSecurityLogs, fetchVerifications } from '../lib/adminApi';
+import type { SecurityEventLog } from '../shared/siteBuilder';
 import {
   AdminPdfSourceModal,
   fetchAllAdminPdfs,
@@ -65,24 +82,32 @@ type AdminSection =
   | 'overview'
   | 'website-builder'
   | 'appearance'
+  | 'pages'
+  | 'menus'
+  | 'media'
   | 'products'
   | 'categories'
   | 'mock-tests'
+  | 'question-bank'
+  | 'orders'
+  | 'payments'
+  | 'customers'
+  | 'verifications'
+  | 'coupons'
+  | 'notifications'
+  | 'seo'
+  | 'rbac'
+  | 'audit'
+  | 'settings'
+  | 'profile'
+  | 'marketing'
   | 'ai-studio'
   | 'review-queue'
-  | 'orders'
-  | 'customers'
   | 'downloads'
-  | 'coupons'
-  | 'marketing'
   | 'automation'
   | 'emails'
   | 'support'
-  | 'seo'
-  | 'rbac'
-  | 'integrations'
-  | 'settings'
-  | 'audit';
+  | 'integrations';
 
 const STAFF_ROLES: UserRole[] = [
   'super_admin',
@@ -98,24 +123,32 @@ const ALL_SECTIONS: AdminSection[] = [
   'overview',
   'website-builder',
   'appearance',
+  'pages',
+  'menus',
+  'media',
   'products',
   'categories',
   'mock-tests',
+  'question-bank',
+  'orders',
+  'payments',
+  'customers',
+  'verifications',
+  'coupons',
+  'notifications',
+  'seo',
+  'rbac',
+  'audit',
+  'settings',
+  'profile',
+  'marketing',
   'ai-studio',
   'review-queue',
-  'orders',
-  'customers',
   'downloads',
-  'coupons',
-  'marketing',
   'automation',
   'emails',
   'support',
-  'seo',
-  'rbac',
   'integrations',
-  'settings',
-  'audit',
 ];
 
 export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialSection = 'overview' }) => {
@@ -129,6 +162,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     toggleDarkMode,
     products,
     categories,
+    mockTests,
     orders,
     entitlements,
     downloadLogs,
@@ -248,6 +282,9 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
   // RBAC guard
   const hasAdminAccess = Boolean(session && STAFF_ROLES.includes(session.role));
 
+  const [pendingVerificationsCount, setPendingVerificationsCount] = useState(0);
+  const [serverSecurityLogs, setServerSecurityLogs] = useState<SecurityEventLog[]>([]);
+
   useEffect(() => {
     if (!hasAdminAccess) return;
     let active = true;
@@ -258,6 +295,22 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
       .catch(() => {
         // Keep current UI state on transient preview error
       });
+    fetchVerifications(firebaseUser)
+      .then((res) => {
+        if (active && res.ok) {
+          setPendingVerificationsCount(
+            res.items.filter((i) => i.status === 'pending' || i.status === 'restored').length
+          );
+        }
+      })
+      .catch(() => {});
+    fetchSecurityLogs(firebaseUser)
+      .then((res) => {
+        if (active && res.ok) {
+          setServerSecurityLogs(res.logs);
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -335,30 +388,48 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
   const estimatedFeesPaise = Math.round(totalRevenuePaise * 0.02);
   const netRevenuePaise = totalRevenuePaise - estimatedFeesPaise;
   const totalDownloads = entitlements.reduce((s, e) => s + e.downloadsUsed, 0);
+  const publishedProductsCount = products.filter((p) => p.status === 'published').length;
+  const activeMockTestsCount = mockTests.filter((t) => t.published).length;
   const isDemo = (integrationStatus?.storeMode || 'demo') === 'demo';
 
-  const navItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'website-builder', label: 'Website Builder', icon: LayoutTemplate },
-    { id: 'appearance', label: 'Appearance & Brand', icon: Palette },
+  const coreNavItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard; phase2?: boolean; badge?: number }[] = [
+    { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'website-builder', label: 'Website Customizer', icon: LayoutTemplate },
+    { id: 'appearance', label: 'Appearance', icon: Palette },
+    { id: 'pages', label: 'Pages', icon: FileText, phase2: true },
+    { id: 'menus', label: 'Navigation Menus', icon: ListTree, phase2: true },
+    { id: 'media', label: 'Media Library', icon: ImageIcon, phase2: true },
     { id: 'products', label: 'Products', icon: Package },
     { id: 'categories', label: 'Categories', icon: FolderTree },
     { id: 'mock-tests', label: 'Mock Tests', icon: FileCheck2 },
-    { id: 'ai-studio', label: 'AI Product Studio', icon: Sparkles },
-    { id: 'review-queue', label: 'Review Queue', icon: ClipboardCheck },
-    { id: 'orders', label: 'Orders & Refunds', icon: ShoppingCart },
+    { id: 'question-bank', label: 'Question Bank', icon: FileQuestion },
+    { id: 'orders', label: 'Orders', icon: ShoppingCart },
+    { id: 'payments', label: 'Payments', icon: CreditCard },
     { id: 'customers', label: 'Customers', icon: Users },
-    { id: 'downloads', label: 'PDF Files & Downloads', icon: Download },
+    { id: 'verifications', label: 'Verification Centre', icon: CheckSquare, badge: pendingVerificationsCount || undefined },
     { id: 'coupons', label: 'Coupons', icon: Tag },
+    { id: 'notifications', label: 'Notifications', icon: Bell, phase2: true },
+    { id: 'seo', label: 'SEO Manager', icon: Globe },
+    { id: 'rbac', label: 'Staff and Permissions', icon: ShieldCheck },
+    { id: 'audit', label: 'Audit Logs', icon: FileSearch },
+    { id: 'settings', label: 'System Settings', icon: Sliders },
+  ];
+
+  const extraNavItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'marketing', label: 'Marketing & Popups', icon: Megaphone },
-    { id: 'automation', label: 'Automation & Quotas', icon: Workflow },
+    { id: 'ai-studio', label: 'AI Product Studio', icon: Sparkles },
+    { id: 'review-queue', label: 'Editorial Queue', icon: ClipboardCheck },
+    { id: 'downloads', label: 'PDF Downloads', icon: Download },
     { id: 'emails', label: 'Email System', icon: Mail },
     { id: 'support', label: 'Support Tickets', icon: LifeBuoy },
-    { id: 'seo', label: 'SEO Manager', icon: Globe },
-    { id: 'rbac', label: 'Roles & Permissions', icon: ShieldCheck },
-    { id: 'integrations', label: 'Integrations & Health', icon: Shield },
-    { id: 'settings', label: 'Settings', icon: Sliders },
-    { id: 'audit', label: 'Security & Audit Logs', icon: FileSearch },
+    { id: 'automation', label: 'Automation & Quotas', icon: Workflow },
+    { id: 'integrations', label: 'System Health', icon: Shield },
+  ];
+
+  const allNavItems = [
+    ...coreNavItems,
+    ...extraNavItems,
+    { id: 'profile' as AdminSection, label: 'Admin Profile', icon: UserCheck },
   ];
 
   const handleGenerateAi = async (e: React.FormEvent) => {
@@ -422,7 +493,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     }
   };
 
-  const activeLabel = navItems.find((n) => n.id === section)?.label || 'Overview';
+  const activeLabel = allNavItems.find((n) => n.id === section)?.label || 'Dashboard';
 
   const SidebarContent = (compact: boolean) => (
     <div className="flex h-full flex-col bg-[#0B132B] text-[#E6DFCE]">
@@ -432,7 +503,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             to={{ page: 'home' }}
             className="font-editorial truncate text-lg font-semibold text-[#FAF9F6]"
           >
-            NEToday Admin
+            NETDigital Admin
           </AppLink>
         )}
         <button
@@ -453,8 +524,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-2 py-4 space-y-0.5 subtle-scroll" aria-label="Admin sections">
-        {navItems.map((item) => {
+      <nav className="flex-1 overflow-y-auto px-2 py-3 space-y-0.5 subtle-scroll" aria-label="Admin sections">
+        {coreNavItems.map((item) => {
           const Icon = item.icon;
           const active = section === item.id;
           return (
@@ -466,7 +537,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                 selectSection(item.id);
                 setMobileMenuOpen(false);
               }}
-              className={`group flex w-full items-center gap-3 px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`group flex w-full items-center gap-3 px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                 active
                   ? 'bg-[#162440] text-[#D4AF37]'
                   : 'text-[#CBD5E1] hover:bg-white/5 hover:text-[#FAF9F6]'
@@ -477,21 +548,76 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                 strokeWidth={active ? 2 : 1.75}
               />
               {!compact && <span className="truncate">{item.label}</span>}
-              {!compact && active && (
+              {!compact && item.phase2 && (
+                <span className="ml-auto border border-white/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#94A3B8]">
+                  P2
+                </span>
+              )}
+              {!compact && !item.phase2 && item.badge && (
+                <span className="ml-auto bg-[#D4AF37] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[#0B132B]">
+                  {item.badge}
+                </span>
+              )}
+              {!compact && !item.phase2 && !item.badge && active && (
                 <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4AF37]" aria-hidden="true" />
               )}
             </button>
           );
         })}
-      </nav>
 
-      <div className="border-t border-white/10 p-3 space-y-2">
         {!compact && (
-          <div className="px-2 pb-1">
-            <p className="truncate text-xs font-medium text-[#FAF9F6]">{session?.email}</p>
-            <p className="text-[11px] capitalize text-[#D4AF37]">{session?.role.replace('_', ' ')}</p>
+          <div className="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#64748B]">
+            More Tools
           </div>
         )}
+        {extraNavItems.map((item) => {
+          const Icon = item.icon;
+          const active = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              title={compact ? item.label : undefined}
+              onClick={() => {
+                selectSection(item.id);
+                setMobileMenuOpen(false);
+              }}
+              className={`group flex w-full items-center gap-3 px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[#162440] text-[#D4AF37]'
+                  : 'text-[#94A3B8] hover:bg-white/5 hover:text-[#FAF9F6]'
+              } ${compact ? 'justify-center' : ''}`}
+            >
+              <Icon
+                className={`h-4 w-4 shrink-0 ${active ? 'text-[#D4AF37]' : 'text-[#64748B] group-hover:text-[#D4AF37]'}`}
+                strokeWidth={active ? 2 : 1.75}
+              />
+              {!compact && <span className="truncate">{item.label}</span>}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="border-t border-white/10 p-3 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            selectSection('profile');
+            setMobileMenuOpen(false);
+          }}
+          className={`flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors ${
+            section === 'profile' ? 'bg-[#162440] text-[#D4AF37]' : 'hover:bg-white/5'
+          } ${compact ? 'justify-center' : ''}`}
+          title="Admin Profile & Security"
+        >
+          <UserCheck className="h-4 w-4 shrink-0 text-[#D4AF37]" aria-hidden="true" />
+          {!compact && (
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-[#FAF9F6]">{session?.email}</p>
+              <p className="text-[11px] capitalize text-[#D4AF37]">{session?.role.replace('_', ' ')} · Profile</p>
+            </div>
+          )}
+        </button>
         <AppLink
           to={{ page: 'home' }}
           className={`flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:bg-white/5 hover:text-[#D4AF37] ${
@@ -547,10 +673,18 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <span className="hidden sm:inline text-xs font-medium text-[#8C6D14] dark:text-[#D4AF37] whitespace-nowrap">
               {isDemo ? 'Sample Data (Demo Mode)' : 'Live Production Mode'}
             </span>
+            <button
+              type="button"
+              onClick={() => selectSection('profile')}
+              aria-label="Admin Profile"
+              className="flex h-9 w-9 items-center justify-center border border-[#0B132B]/15 text-[#0B132B] hover:border-[#D4AF37] dark:border-white/15 dark:text-[#FAF9F6]"
+            >
+              <UserCheck className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={toggleDarkMode}
@@ -563,19 +697,18 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
         </header>
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 p-4 sm:p-6 lg:p-8 space-y-6">
-          {/* OVERVIEW */}
+          {/* OVERVIEW / DASHBOARD */}
           {section === 'overview' && (
             <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              {/* Primary Phase 1 KPIs */}
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
                 {[
-                  { label: isDemo ? 'Revenue (Sample Data)' : 'Total Revenue', val: formatINR(totalRevenuePaise) },
-                  { label: 'Est. Razorpay Fees (~2%)', val: formatINR(estimatedFeesPaise) },
-                  { label: 'Est. Net Revenue', val: formatINR(netRevenuePaise) },
-                  { label: 'Captured / Failed Orders', val: `${capturedOrders.length} / ${failedOrders.length}` },
-                  { label: 'Catalogue Editions', val: `${products.length}` },
-                  { label: 'Total PDF Downloads', val: `${totalDownloads}` },
-                  { label: 'Pending Reviews', val: `${reviewQueue.filter((r) => r.status === 'under_review').length}` },
-                  { label: 'Refunds Processed', val: `${refundedOrders.length}` },
+                  { label: isDemo ? 'Total Revenue (Sample)' : 'Total Revenue', val: formatINR(totalRevenuePaise), sub: `Net est. ${formatINR(netRevenuePaise)} · Fees ~${formatINR(estimatedFeesPaise)}` },
+                  { label: 'Total Orders', val: `${orders.length}`, sub: `${capturedOrders.length} captured · ${failedOrders.length} failed · ${refundedOrders.length} refunded` },
+                  { label: 'Total Customers', val: `${customers.length}`, sub: `${totalDownloads} PDF downloads delivered` },
+                  { label: 'Published Products', val: `${publishedProductsCount}`, sub: `${products.length} total editions in catalog` },
+                  { label: 'Active Mock Tests', val: `${activeMockTestsCount}`, sub: `${mockTests.reduce((s, t) => s + t.questions.length, 0)} questions indexed` },
+                  { label: 'Pending Verifications', val: `${pendingVerificationsCount}`, sub: `${reviewQueue.filter((r) => r.status === 'under_review').length} editorial drafts waiting` },
                 ].map((m) => (
                   <div
                     key={m.label}
@@ -585,8 +718,39 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                     <p className="font-editorial mt-2 text-2xl font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">
                       {m.val}
                     </p>
+                    <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">{m.sub}</p>
                   </div>
                 ))}
+              </div>
+
+              {/* Quick Action Shortcuts */}
+              <div className="border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+                <h2 className="mb-3 text-xs font-semibold uppercase tracking-[0.1em] text-[#64748B] dark:text-[#94A3B8]">
+                  Quick Actions
+                </h2>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {[
+                    { label: 'Manage Products', target: 'products' as AdminSection, icon: Package },
+                    { label: 'Website Builder', target: 'website-builder' as AdminSection, icon: LayoutTemplate },
+                    { label: 'Verification Centre', target: 'verifications' as AdminSection, icon: CheckSquare },
+                    { label: 'Mock Tests', target: 'mock-tests' as AdminSection, icon: FileCheck2 },
+                    { label: 'Staff & Permissions', target: 'rbac' as AdminSection, icon: ShieldCheck },
+                    { label: 'My Profile', target: 'profile' as AdminSection, icon: UserCheck },
+                  ].map((qa) => {
+                    const Icon = qa.icon;
+                    return (
+                      <button
+                        key={qa.label}
+                        type="button"
+                        onClick={() => selectSection(qa.target)}
+                        className="flex min-h-[48px] flex-col items-start justify-between gap-2 border border-[#0B132B]/12 bg-[#FAF9F6] p-3 text-left text-xs font-semibold text-[#0B132B] transition-colors hover:border-[#D4AF37] dark:border-white/12 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
+                      >
+                        <Icon className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
+                        <span>{qa.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <Suspense
@@ -599,6 +763,136 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
               >
                 <AdminCharts data={REVENUE_CHART_DATA} isDemo={isDemo} />
               </Suspense>
+
+              {/* Recent Transactions & System Health */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <div className="overflow-x-auto border border-[#0B132B]/10 bg-white lg:col-span-8 dark:border-white/10 dark:bg-[#0E1833]">
+                  <div className="flex items-center justify-between border-b border-[#0B132B]/10 px-5 py-3.5 dark:border-white/10">
+                    <h2 className="text-sm font-semibold">Recent Transactions</h2>
+                    <button
+                      type="button"
+                      onClick={() => selectSection('payments')}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]"
+                    >
+                      <span>View Ledger</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <table className="w-full min-w-[520px] text-left text-xs">
+                    <thead className="border-b border-[#0B132B]/8 text-[#64748B] dark:border-white/10">
+                      <tr>
+                        <th className="px-5 py-2.5 font-medium">Order</th>
+                        <th className="px-5 py-2.5 font-medium">Customer</th>
+                        <th className="px-5 py-2.5 font-medium">Amount</th>
+                        <th className="px-5 py-2.5 font-medium">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                      {orders.slice(0, 6).map((o) => (
+                        <tr key={o.id}>
+                          <td className="px-5 py-2.5 font-mono">{o.invoiceNumber || o.id}</td>
+                          <td className="px-5 py-2.5">{o.userName}</td>
+                          <td className="px-5 py-2.5 font-semibold tabular-nums">{formatINR(o.totalPaise)}</td>
+                          <td className="px-5 py-2.5 capitalize">{o.paymentStatus}</td>
+                        </tr>
+                      ))}
+                      {orders.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="px-5 py-6 text-center text-[#64748B]">
+                            No transactions recorded yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="border border-[#0B132B]/10 bg-white p-5 space-y-3 lg:col-span-4 dark:border-white/10 dark:bg-[#0E1833]">
+                  <div className="flex items-center justify-between border-b border-[#0B132B]/10 pb-3 dark:border-white/10">
+                    <div className="flex items-center gap-2">
+                      <Activity className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
+                      <h2 className="text-sm font-semibold">System Health</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => selectSection('integrations')}
+                      className="text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]"
+                    >
+                      Details
+                    </button>
+                  </div>
+                  <div className="space-y-2 text-xs">
+                    {[
+                      { label: 'Database (Supabase)', ready: Boolean(integrationStatus?.supabaseConfigured) },
+                      { label: `Razorpay (${integrationStatus?.razorpayMode || 'test'})`, ready: Boolean(integrationStatus?.razorpayConfigured) },
+                      { label: 'Cloudflare R2 Storage', ready: Boolean(integrationStatus?.r2Bound) },
+                      { label: 'Email (Resend)', ready: Boolean(integrationStatus?.resendConfigured || integrationStatus?.emailConfigured) },
+                      { label: 'Preview Firestore', ready: Boolean(integrationStatus?.firebaseConfigured) },
+                    ].map((s) => (
+                      <div key={s.label} className="flex items-center justify-between border border-[#0B132B]/8 px-3 py-2 dark:border-white/10">
+                        <span>{s.label}</span>
+                        <span className={s.ready ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'font-semibold text-[#8C6D14] dark:text-[#F9D978]'}>
+                          {s.ready ? 'Ready' : 'Pending'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Recent Administrative Activity */}
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <div className="flex items-center justify-between border-b border-[#0B132B]/10 px-5 py-3.5 dark:border-white/10">
+                  <h2 className="text-sm font-semibold">Recent Administrative Activity</h2>
+                  <button
+                    type="button"
+                    onClick={() => selectSection('audit')}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]"
+                  >
+                    <span>Full Audit Log</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <table className="w-full min-w-[600px] text-left text-xs">
+                  <thead className="border-b border-[#0B132B]/8 text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-5 py-2.5 font-medium">Timestamp</th>
+                      <th className="px-5 py-2.5 font-medium">Actor</th>
+                      <th className="px-5 py-2.5 font-medium">Action</th>
+                      <th className="px-5 py-2.5 font-medium">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {[
+                      ...serverSecurityLogs.map((l) => ({
+                        id: `srv-${l.id}`,
+                        at: l.createdAt,
+                        actor: l.actorEmail,
+                        action: l.eventType,
+                        details: l.details,
+                      })),
+                      ...auditLogs.map((a) => ({
+                        id: `aud-${a.id}`,
+                        at: a.createdAt,
+                        actor: a.actorEmail,
+                        action: a.action,
+                        details: a.details,
+                      })),
+                    ]
+                      .slice(0, 6)
+                      .map((row) => (
+                        <tr key={row.id}>
+                          <td className="px-5 py-2.5 font-mono text-[#64748B]">
+                            {new Date(row.at).toLocaleString()}
+                          </td>
+                          <td className="px-5 py-2.5">{row.actor}</td>
+                          <td className="px-5 py-2.5 font-semibold">{row.action}</td>
+                          <td className="px-5 py-2.5 text-[#64748B] dark:text-[#CBD5E1]">{row.details}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -1562,11 +1856,77 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             </div>
           )}
 
-          {/* DYNAMIC SUPER ADMIN MODULES */}
+          {/* DYNAMIC SUPER ADMIN & PHASE 1 MODULES */}
           {section === 'website-builder' && <AdminSiteBuilder />}
           {section === 'appearance' && <AdminAppearancePanel />}
           {section === 'marketing' && <AdminMarketingPanel />}
           {section === 'rbac' && <AdminRbacPanel />}
+          {section === 'verifications' && (
+            <AdminVerificationPanel onQueueChanged={setPendingVerificationsCount} />
+          )}
+          {section === 'question-bank' && (
+            <AdminQuestionBankPanel onOpenMockTests={() => selectSection('mock-tests')} />
+          )}
+          {section === 'payments' && <AdminPaymentsPanel />}
+          {section === 'profile' && <AdminProfilePanel />}
+
+          {/* HONEST PHASE 2 PLACEHOLDER MODULES */}
+          {section === 'pages' && (
+            <AdminPhase2Placeholder
+              moduleName="Pages Manager"
+              description="Full CMS page creation, custom slugs, section composition, drafts, and version rollback for standalone storefront pages."
+              plannedFeatures={[
+                'Create, duplicate, publish, and unpublish custom landing pages',
+                'Attach Website Builder sections directly to any page URL',
+                'Revision history & one-click rollback',
+                'Integrated SEO meta title, description, and canonical tags',
+              ]}
+              tableReady="The additive public.cms_pages table has been created in supabase/migrations/0007_phase1_foundation.sql with RLS enabled."
+              relatedAction={{ label: 'Open Website Customizer', onClick: () => selectSection('website-builder') }}
+            />
+          )}
+          {section === 'menus' && (
+            <AdminPhase2Placeholder
+              moduleName="Navigation Menus"
+              description="Drag-and-drop management for header links, footer columns, mega menus, and mobile bottom navigation bars."
+              plannedFeatures={[
+                'Separate header, footer, and mobile bottom menu locations',
+                'Nested dropdown support with safe internal/HTTPS URL validation',
+                'Per-item visibility toggles and role-aware links',
+                'Instant sync to live storefront header & footer',
+              ]}
+              tableReady="The additive public.navigation_menus table is ready in supabase/migrations/0007_phase1_foundation.sql."
+              relatedAction={{ label: 'Open Website Customizer', onClick: () => selectSection('website-builder') }}
+            />
+          )}
+          {section === 'media' && (
+            <AdminPhase2Placeholder
+              moduleName="Media Library"
+              description="Centralized asset manager for product covers, banners, logos, and thumbnails stored in Cloudflare R2 with metadata & alt text."
+              plannedFeatures={[
+                'Upload, browse, search, and tag images & static assets',
+                'Automatic WebP/size guidelines and alt-text enforcement',
+                'Safe reference tracking before deleting assets in use',
+                'Direct picker integration inside Website Customizer & Products',
+              ]}
+              tableReady="Reuses the existing public.media_library table alongside private paid-pdfs R2 storage."
+              relatedAction={{ label: 'Manage PDF Files', onClick: () => selectSection('downloads') }}
+            />
+          )}
+          {section === 'notifications' && (
+            <AdminPhase2Placeholder
+              moduleName="Notifications Centre"
+              description="Unified broadcast inbox, order alerts, low-quota notices, and scheduled announcement dispatch across admin staff and learners."
+              plannedFeatures={[
+                'In-app admin alert bell with read/unread tracking',
+                'Customer study updates and new edition announcements',
+                'Webhook failure & verification queue instant alerts',
+                'Channel preferences (in-app, email via Resend)',
+              ]}
+              tableReady="Reuses the existing public.notifications table created in earlier migrations."
+              relatedAction={{ label: 'Open Email System', onClick: () => selectSection('emails') }}
+            />
+          )}
 
           {/* SEO MANAGER */}
           {section === 'seo' && <AdminSeoManager />}
@@ -1714,27 +2074,72 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
 
           {/* SECURITY & AUDIT LOGS */}
           {section === 'audit' && (
-            <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
-              <table className="w-full min-w-[640px] text-left text-xs">
-                <thead className="border-b border-[#0B132B]/10 text-[#64748B] dark:border-white/10">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">Timestamp</th>
-                    <th className="px-4 py-3 font-medium">Actor</th>
-                    <th className="px-4 py-3 font-medium">Action</th>
-                    <th className="px-4 py-3 font-medium">Details</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-                  {auditLogs.map((a) => (
-                    <tr key={a.id}>
-                      <td className="px-4 py-3 font-mono text-[#64748B]">{a.createdAt}</td>
-                      <td className="px-4 py-3">{a.actorEmail} ({a.actorRole})</td>
-                      <td className="px-4 py-3 font-semibold">{a.action}</td>
-                      <td className="px-4 py-3 text-[#64748B] dark:text-[#B0BBD0]">{a.details}</td>
+            <div className="space-y-6">
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <div className="border-b border-[#0B132B]/10 px-5 py-3.5 dark:border-white/10">
+                  <h2 className="text-sm font-semibold">Server-Persisted Security &amp; Admin Activity Logs</h2>
+                </div>
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead className="border-b border-[#0B132B]/10 text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Timestamp</th>
+                      <th className="px-4 py-3 font-medium">Actor</th>
+                      <th className="px-4 py-3 font-medium">Event</th>
+                      <th className="px-4 py-3 font-medium">Details</th>
+                      <th className="px-4 py-3 font-medium">Outcome</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {serverSecurityLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-6 text-center text-[#64748B]">
+                          No server-side security events recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      serverSecurityLogs.map((l) => (
+                        <tr key={l.id}>
+                          <td className="px-4 py-3 font-mono text-[#64748B]">{new Date(l.createdAt).toLocaleString()}</td>
+                          <td className="px-4 py-3">{l.actorEmail} ({l.actorRole})</td>
+                          <td className="px-4 py-3 font-mono font-semibold">{l.eventType}</td>
+                          <td className="px-4 py-3 text-[#64748B] dark:text-[#B0BBD0]">{l.details}</td>
+                          <td className="px-4 py-3">
+                            <span className={l.success ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'font-semibold text-rose-600 dark:text-rose-400'}>
+                              {l.success ? 'Allowed' : 'Blocked'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <div className="border-b border-[#0B132B]/10 px-5 py-3.5 dark:border-white/10">
+                  <h2 className="text-sm font-semibold">Store Operations Audit Log</h2>
+                </div>
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead className="border-b border-[#0B132B]/10 text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Timestamp</th>
+                      <th className="px-4 py-3 font-medium">Actor</th>
+                      <th className="px-4 py-3 font-medium">Action</th>
+                      <th className="px-4 py-3 font-medium">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {auditLogs.map((a) => (
+                      <tr key={a.id}>
+                        <td className="px-4 py-3 font-mono text-[#64748B]">{a.createdAt}</td>
+                        <td className="px-4 py-3">{a.actorEmail} ({a.actorRole})</td>
+                        <td className="px-4 py-3 font-semibold">{a.action}</td>
+                        <td className="px-4 py-3 text-[#64748B] dark:text-[#B0BBD0]">{a.details}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </main>

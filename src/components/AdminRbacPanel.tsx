@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import {
   ALL_PERMISSIONS,
   DEFAULT_ROLE_MATRIX,
+  PHASE1_ACTION_PERMISSIONS,
   type PermissionKey,
   type RoleMatrix,
   type SecurityEventLog,
@@ -122,10 +123,19 @@ export const AdminRbacPanel: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-            {ALL_PERMISSIONS.map((perm) => (
+            {ALL_PERMISSIONS.map((perm) => {
+              const isCore = PHASE1_ACTION_PERMISSIONS.some((p) => p.key === perm.key);
+              return (
               <tr key={perm.key}>
                 <td className="px-4 py-2.5">
-                  <div className="font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{perm.label}</div>
+                  <div className="flex items-center gap-2 font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                    <span>{perm.label}</span>
+                    {isCore && (
+                      <span className="border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#F9D978]">
+                        Core
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[10px] text-[#64748B]">{perm.group} · {perm.key}</div>
                 </td>
                 {editableRoles.map((role) => {
@@ -145,7 +155,8 @@ export const AdminRbacPanel: React.FC = () => {
                   );
                 })}
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

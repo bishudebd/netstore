@@ -143,6 +143,18 @@ export interface SecurityEventLog {
 }
 
 export type PermissionKey =
+  | 'view'
+  | 'add'
+  | 'edit'
+  | 'delete'
+  | 'restore'
+  | 'verify'
+  | 'approve'
+  | 'reject'
+  | 'publish'
+  | 'unpublish'
+  | 'export'
+  | 'manage_permissions'
   | 'site.edit'
   | 'site.publish'
   | 'appearance.edit'
@@ -156,7 +168,23 @@ export type PermissionKey =
   | 'settings.manage'
   | 'rbac.manage';
 
+export const PHASE1_ACTION_PERMISSIONS: { key: PermissionKey; label: string; group: string }[] = [
+  { key: 'view', label: 'View', group: 'Core Actions' },
+  { key: 'add', label: 'Add', group: 'Core Actions' },
+  { key: 'edit', label: 'Edit', group: 'Core Actions' },
+  { key: 'delete', label: 'Delete', group: 'Core Actions' },
+  { key: 'restore', label: 'Restore', group: 'Core Actions' },
+  { key: 'verify', label: 'Verify', group: 'Workflow' },
+  { key: 'approve', label: 'Approve', group: 'Workflow' },
+  { key: 'reject', label: 'Reject', group: 'Workflow' },
+  { key: 'publish', label: 'Publish', group: 'Lifecycle' },
+  { key: 'unpublish', label: 'Unpublish', group: 'Lifecycle' },
+  { key: 'export', label: 'Export', group: 'Operations' },
+  { key: 'manage_permissions', label: 'Manage Permissions', group: 'Security' },
+];
+
 export const ALL_PERMISSIONS: { key: PermissionKey; label: string; group: string }[] = [
+  ...PHASE1_ACTION_PERMISSIONS,
   { key: 'site.edit', label: 'Edit Website Builder Drafts', group: 'Website & Brand' },
   { key: 'site.publish', label: 'Publish Live Site & Rollback', group: 'Website & Brand' },
   { key: 'appearance.edit', label: 'Manage Appearance Tokens', group: 'Website & Brand' },
@@ -176,6 +204,17 @@ export type RoleMatrix = Record<string, PermissionKey[]>;
 export const DEFAULT_ROLE_MATRIX: RoleMatrix = {
   super_admin: ALL_PERMISSIONS.map((p) => p.key),
   admin: [
+    'view',
+    'add',
+    'edit',
+    'delete',
+    'restore',
+    'verify',
+    'approve',
+    'reject',
+    'publish',
+    'unpublish',
+    'export',
     'site.edit',
     'site.publish',
     'appearance.edit',
@@ -187,13 +226,63 @@ export const DEFAULT_ROLE_MATRIX: RoleMatrix = {
     'marketing.manage',
     'seo.manage',
   ],
-  product_editor: ['site.edit', 'products.write', 'tests.manage', 'seo.manage'],
-  content_reviewer: ['products.publish', 'tests.manage'],
-  marketing_manager: ['site.edit', 'marketing.manage', 'seo.manage'],
-  customer_support: ['customers.manage'],
-  finance_manager: ['orders.refund'],
+  product_editor: ['view', 'add', 'edit', 'site.edit', 'products.write', 'tests.manage', 'seo.manage'],
+  content_reviewer: ['view', 'verify', 'approve', 'reject', 'products.publish', 'tests.manage'],
+  marketing_manager: ['view', 'add', 'edit', 'export', 'site.edit', 'marketing.manage', 'seo.manage'],
+  customer_support: ['view', 'edit', 'customers.manage'],
+  finance_manager: ['view', 'verify', 'export', 'orders.refund'],
   customer: [],
 };
+
+export type VerificationStatus = 'pending' | 'approved' | 'rejected' | 'restored';
+export type VerificationEntityType = 'product' | 'mock_test' | 'page' | 'media' | 'staff_role';
+
+export interface VerificationRequest {
+  id: string;
+  entityType: VerificationEntityType;
+  entityId: string;
+  title: string;
+  summary: string;
+  status: VerificationStatus;
+  requestedBy: string;
+  reviewedBy?: string;
+  reviewNote: string;
+  createdAt: string;
+  reviewedAt?: string;
+}
+
+export interface AdminProfileRecord {
+  email: string;
+  displayName: string;
+  role: string;
+  phone: string;
+  bio: string;
+  avatarUrl: string;
+  twoFactorEnabled: boolean;
+  sessionTimeoutMinutes: number;
+  passwordLastChangedAt: string;
+  updatedAt: string;
+}
+
+export interface AdminSessionRecord {
+  id: string;
+  actorEmail: string;
+  deviceLabel: string;
+  ipSummary: string;
+  createdAt: string;
+  lastSeenAt: string;
+  revokedAt?: string;
+  isCurrent?: boolean;
+}
+
+export interface LoginHistoryEntry {
+  id: string;
+  actorEmail: string;
+  deviceLabel: string;
+  ipSummary: string;
+  outcome: 'success' | 'blocked' | 'logout';
+  createdAt: string;
+}
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
   revision: 1,
