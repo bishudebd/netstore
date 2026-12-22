@@ -1,10 +1,15 @@
-# Cloudflare Workers Static Assets & Pages caching + security headers
+# Cloudflare Workers Static Assets caching & security headers
 
+# Content-hashed Vite bundles (safe for 1-year immutable cache)
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Unhashed cover/hero images (revalidate weekly so updated assets deploy cleanly)
 /src/assets/images/*
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/*.webp
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
 /*.png
   Cache-Control: public, max-age=2592000
@@ -16,6 +21,7 @@
   Cache-Control: public, max-age=86400
   Content-Type: application/manifest+json
 
+# Always fetch fresh service worker files so deploys invalidate stale caches
 /sw.js
   Cache-Control: no-cache, no-store, must-revalidate
 
@@ -32,3 +38,4 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=()

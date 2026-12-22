@@ -13,14 +13,15 @@
 3. Start the full-stack server (port 3000): `npm run dev`
 4. Run type-checking and production build: `npm run lint && npm run build`
 
-## 3. Supabase Database Migrations (`0001`–`0004`)
+## 3. Supabase Database Migrations (`0001`–`0005`)
 Run migrations **in order** inside the Supabase SQL Editor or via Supabase CLI (`supabase db push`):
 1. `supabase/migrations/0001_initial_schema.sql` — Core commerce, RBAC enum, orders, entitlements, and atomic RPCs.
 2. `supabase/migrations/0002_rls_and_storage.sql` — Row-Level Security policies and `paid-pdfs` / `sample-previews` storage buckets.
 3. `supabase/migrations/0003_performance_indexes.sql` — Query performance indexes.
 4. `supabase/migrations/0004_master_commerce_tables.sql` — Additive extension for RBAC catalog tables, product images/versions/categories, carts, moderated reviews, blog posts, SEO metadata, 301/410 redirects, homepage sections, media library, support threads, integration settings, notifications, download tokens, payment webhooks, and scheduled jobs (all with RLS enabled).
-5. Optionally run `supabase/seed.sql` in staging only.
-6. Bootstrap your first Super Admin once after signing up in Supabase Auth (see bottom of `0002_rls_and_storage.sql`).
+5. `supabase/migrations/0005_digital_file_sources.sql` — Adds `source_type`, `external_url`, and `original_file_name` columns to `public.digital_files` and updates `consume_download_entitlement`.
+6. Optionally run `supabase/seed.sql` in staging only.
+7. Bootstrap your first Super Admin once after signing up in Supabase Auth (see bottom of `0002_rls_and_storage.sql`).
 
 ## 4. Cloudflare Workers & Optional Private R2 Bucket
 1. Authenticate Wrangler: `npx wrangler login`
@@ -40,18 +41,32 @@ Run migrations **in order** inside the Supabase SQL Editor or via Supabase CLI (
    npx wrangler secret put RAZORPAY_KEY_ID
    npx wrangler secret put RAZORPAY_KEY_SECRET
    npx wrangler secret put RAZORPAY_WEBHOOK_SECRET
-   npx wrangler secret put DOWNLOAD_SIGNING_SECRET
    npx wrangler secret put DOWNLOAD_TOKEN_SECRET
    npx wrangler secret put RESEND_API_KEY
    npx wrangler secret put TURNSTILE_SECRET_KEY
    npx wrangler secret put CRON_SECRET
    npx wrangler secret put GEMINI_API_KEY
    ```
-5. Build and deploy:
+   *(Note: `DOWNLOAD_SIGNING_SECRET` is only used by the optional Node/Express preview server `server.ts`, not the Cloudflare Worker.)*
+5. **Automatic GitHub CI/CD (Cloudflare Workers Builds):**
+   Connect your GitHub repository in **Cloudflare Dashboard → Workers & Pages → `netstore` → Settings → Builds** using:
+   | Setting | Exact Value |
+   | --- | --- |
+   | Production branch | `main` |
+   | Root directory | `/` |
+   | Build command | `npm run build` |
+   | Deploy command | `npx wrangler deploy` |
+   | Non-production branch deploy command | `npx wrangler versions upload` |
+   | Output directory (via `wrangler.jsonc`) | `./dist` |
+   | Node.js version (via `.nvmrc` / Build env) | `22` |
+   | Build watch paths | `*` (default) |
+
+   Do **not** add a `build.command` block to `wrangler.jsonc`, or Wrangler will build twice on every push. Every push to `main` automatically builds `./dist`, updates static assets & `sw.js`, and deploys `worker/index.ts`. `.github/workflows/ci.yml` runs zero-secret typecheck, build, and Worker bundle checks on every PR and push.
+6. Manual CLI deploy (optional):
    ```bash
-   npm run build && npx wrangler deploy
+   npm run cf:deploy
    ```
-6. Attach the custom domain `store.netoday.in` under **Cloudflare Dashboard → Workers & Pages → Settings → Domains & Routes**.
+7. Attach the custom domain `store.netoday.in` under **Cloudflare Dashboard → Workers & Pages → Settings → Domains & Routes**.
 
 ## 5. Razorpay Payments & Webhooks (Test → Live)
 1. Start with `RAZORPAY_MODE="test"` and test API keys.

@@ -84,7 +84,7 @@ export function isRouteGone(pathname: string, customGonePaths?: Set<string> | st
 export function isPreviewHost(hostname: string): boolean {
   const host = (hostname || '').toLowerCase().split(':')[0];
   if (!host) return false;
-  if (host === 'store.netoday.in' || host === 'netoday.in') return false;
+  if (host === 'shop.netoday.in' || host === 'store.netoday.in' || host === 'netoday.in') return false;
   return (
     host === 'localhost' ||
     host === '127.0.0.1' ||

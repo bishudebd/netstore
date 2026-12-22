@@ -974,6 +974,7 @@ export default {
 
     // Pass static assets straight through to Cloudflare Workers Static Assets
     if (
+      url.pathname === '/offline.html' ||
       url.pathname.startsWith('/assets/') ||
       url.pathname.startsWith('/src/assets/') ||
       WORKER_STATIC_ASSET_EXT_RE.test(url.pathname)

@@ -7,8 +7,10 @@
 
 # --- Supabase PostgreSQL, Auth & Private Storage ---
 SUPABASE_URL="https://YOUR_PROJECT_REF.supabase.co"
-SUPABASE_PUBLISHABLE_KEY="eyJ_YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY"
-SUPABASE_SERVICE_ROLE_KEY="eyJ_YOUR_SUPABASE_SERVICE_ROLE_KEY"
+SUPABASE_PUBLISHABLE_KEY="YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY"
+SUPABASE_SERVICE_ROLE_KEY="YOUR_SUPABASE_SERVICE_ROLE_KEY"
+SUPABASE_PRIVATE_BUCKET="paid-pdfs"
+SUPABASE_PREVIEW_BUCKET="sample-previews"
 
 # --- Razorpay Payment Gateway (Test Mode First!) ---
 RAZORPAY_MODE="test"
@@ -19,11 +21,22 @@ RAZORPAY_WEBHOOK_SECRET="YOUR_RAZORPAY_WEBHOOK_SECRET"
 # --- Google Gemini AI (Server-Side Only) ---
 GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
 
-# --- Transactional Email Provider (Resend / Brevo / Compatible API) ---
+# --- Transactional Email Provider (Resend / Compatible API) ---
+RESEND_API_KEY=""
 EMAIL_PROVIDER_API_KEY=""
-EMAIL_FROM="NEToday Digital Store <support@netoday.in>"
+EMAIL_FROM="NEToday Store <info@netoday.in>"
 
-# --- Scheduled Automation & Environment ---
+# --- Security, Tokens & Cron Automation ---
+DOWNLOAD_TOKEN_SECRET="GENERATE_A_LONG_RANDOM_SECRET"
+TURNSTILE_SECRET_KEY=""
+PUBLIC_TURNSTILE_SITE_KEY=""
 CRON_SECRET="GENERATE_A_LONG_RANDOM_SECRET"
-APP_URL="https://store.netoday.in"
+
+# --- Analytics & Search Console (Optional, Public) ---
+PUBLIC_GA_MEASUREMENT_ID=""
+VITE_GSC_VERIFICATION=""
+
+# --- Environment & Domain ---
+SITE_URL="https://shop.netoday.in"
+APP_URL="https://shop.netoday.in"
 STORE_MODE="demo"
