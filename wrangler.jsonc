@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "netoday-digital-store",
+  "name": "netstore",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -16,9 +16,9 @@
   "vars": {
     "STORE_MODE": "demo",
     "RAZORPAY_MODE": "test",
-    "SITE_URL": "https://store.netoday.in",
-    "APP_URL": "https://store.netoday.in",
-    "EMAIL_FROM": "NEToday Store <support@netoday.in>",
+    "SITE_URL": "https://shop.netoday.in",
+    "APP_URL": "https://shop.netoday.in",
+    "EMAIL_FROM": "NEToday Store <info@netoday.in>",
     "SUPABASE_PRIVATE_BUCKET": "paid-pdfs",
     "SUPABASE_PREVIEW_BUCKET": "sample-previews"
   },
