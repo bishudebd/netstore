@@ -1,0 +1,1175 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  CheckCircle2,
+  Copy,
+  Edit3,
+  ExternalLink,
+  Eye,
+  FileText,
+  History,
+  Image as ImageIcon,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { formatINR } from '../data/catalog';
+import {
+  bulkAdminProductAction,
+  duplicateAdminProduct,
+  fetchAdminCategories,
+  fetchAdminProducts,
+  fetchProductAnalytics,
+  fetchProductVersions,
+  performAdminProductAction,
+  rollbackProductVersion,
+  saveAdminProduct,
+  uploadProductPdfWithProgress,
+} from '../lib/productApi';
+import { requestAdminPdfPreviewUrl } from './AdminPdfSourcePanel';
+import { hasPdfMagicBytes, MAX_PDF_UPLOAD_BYTES } from '../shared/pdfSource';
+import type {
+  ExtendedCategoryRecord,
+  ExtendedProductRecord,
+  ProductAnalyticsSummary,
+  ProductVersionRecord,
+  SuspiciousActivityAlert,
+} from '../shared/productCatalog';
+import { AdminMediaLibrary } from './AdminMediaLibrary';
+
+type EditorTab = 'general' | 'pricing' | 'files' | 'versions' | 'seo';
+
+const STATUS_BADGES: Record<string, string> = {
+  published: 'bg-emerald-600/10 text-emerald-700 border-emerald-600/25 dark:text-emerald-400',
+  verified: 'bg-sky-600/10 text-sky-700 border-sky-600/25 dark:text-sky-400',
+  pending_review: 'bg-[#D4AF37]/15 text-[#8C6D14] border-[#D4AF37]/40 dark:text-[#F9D978]',
+  draft: 'bg-slate-500/10 text-slate-600 border-slate-400/30 dark:text-slate-300',
+  correction_required: 'bg-amber-500/15 text-amber-700 border-amber-500/30 dark:text-amber-300',
+  rejected: 'bg-rose-600/10 text-rose-700 border-rose-600/30 dark:text-rose-400',
+  archived: 'bg-slate-500/15 text-slate-600 border-slate-400/30 dark:text-slate-400',
+  unpublished: 'bg-slate-500/15 text-slate-600 border-slate-400/30 dark:text-slate-300',
+};
+
+function makeEmptyProduct(defaultCatId = 'cat-tripura-gk'): Partial<ExtendedProductRecord> {
+  return {
+    title: '',
+    slug: '',
+    categoryId: defaultCatId,
+    shortDescription: '',
+    fullDescription: '',
+    regularPricePaise: 19900,
+    discountedPricePaise: 9900,
+    coverImage: '',
+    galleryImages: [],
+    examName: '',
+    examYear: '2026',
+    subject: '',
+    language: 'English',
+    author: 'NETDigital Editorial Desk',
+    pages: 0,
+    questionCount: undefined,
+    fileFormat: 'PDF (A4 Print-Ready)',
+    fileSize: 'Pending Upload',
+    version: '1.0',
+    downloadLimit: 5,
+    accessDurationDays: 365,
+    isFree: false,
+    featured: false,
+    bestseller: false,
+    isBundle: false,
+    visibility: 'public',
+    tags: [],
+    tableOfContents: [],
+    samplePreviewNote: '',
+    seoTitle: '',
+    metaDescription: '',
+    seoImage: '',
+    verificationStatus: 'draft',
+  };
+}
+
+export const AdminProductsManager: React.FC = () => {
+  const { firebaseUser, notify } = useStore();
+  const [loading, setLoading] = useState(true);
+  const [products, setProducts] = useState<ExtendedProductRecord[]>([]);
+  const [categories, setCategories] = useState<ExtendedCategoryRecord[]>([]);
+  const [analytics, setAnalytics] = useState<ProductAnalyticsSummary | null>(null);
+  const [alerts, setAlerts] = useState<SuspiciousActivityAlert[]>([]);
+  const [requireVerification, setRequireVerification] = useState(true);
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [sortBy, setSortBy] = useState<'updated' | 'title' | 'price' | 'sales'>('updated');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  // Editor modal
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorTab, setEditorTab] = useState<EditorTab>('general');
+  const [editing, setEditing] = useState<ExtendedProductRecord | null>(null);
+  const [form, setForm] = useState<Partial<ExtendedProductRecord>>(makeEmptyProduct());
+  const [tagsInput, setTagsInput] = useState('');
+  const [tocInput, setTocInput] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [mediaTarget, setMediaTarget] = useState<'cover' | 'seo' | 'gallery' | null>(null);
+
+  // Version & PDF upload state
+  const [versions, setVersions] = useState<ProductVersionRecord[]>([]);
+  const [uploadKind, setUploadKind] = useState<'main_pdf' | 'sample_pdf'>('main_pdf');
+  const [uploadVersion, setUploadVersion] = useState('1.1');
+  const [changeNotes, setChangeNotes] = useState('');
+  const [updateEligible, setUpdateEligible] = useState(true);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  const loadAll = async () => {
+    setLoading(true);
+    const [pRes, cRes, aRes] = await Promise.all([
+      fetchAdminProducts(firebaseUser, statusFilter, search),
+      fetchAdminCategories(firebaseUser),
+      fetchProductAnalytics(firebaseUser),
+    ]);
+    if (pRes.ok) {
+      setProducts(pRes.products);
+      setRequireVerification(pRes.requireVerificationBeforePublish);
+    }
+    if (cRes.ok) setCategories(cRes.categories);
+    if (aRes.ok && aRes.analytics) {
+      setAnalytics(aRes.analytics);
+      setAlerts(aRes.alerts);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    void loadAll();
+  }, [firebaseUser, statusFilter]);
+
+  const sortedProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = products.filter((p) => {
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        (p.examName || '').toLowerCase().includes(q)
+      );
+    });
+    if (sortBy === 'title') list = [...list].sort((a, b) => a.title.localeCompare(b.title));
+    else if (sortBy === 'price') list = [...list].sort((a, b) => b.discountedPricePaise - a.discountedPricePaise);
+    else if (sortBy === 'sales') list = [...list].sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0));
+    else list = [...list].sort((a, b) => (b.updatedAt || b.lastUpdated).localeCompare(a.updatedAt || a.lastUpdated));
+    return list;
+  }, [products, search, sortBy]);
+
+  const openCreate = () => {
+    setEditing(null);
+    const defaultCat = categories.find((c) => !c.deletedAt)?.id || 'cat-tripura-gk';
+    setForm(makeEmptyProduct(defaultCat));
+    setTagsInput('');
+    setTocInput('');
+    setVersions([]);
+    setEditorTab('general');
+    setEditorOpen(true);
+  };
+
+  const openEdit = async (prod: ExtendedProductRecord, initialTab: EditorTab = 'general') => {
+    setEditing(prod);
+    setForm({ ...prod });
+    setTagsInput((prod.tags || []).join(', '));
+    setTocInput((prod.tableOfContents || []).join('\n'));
+    setUploadVersion(prod.version || '1.0');
+    setChangeNotes('');
+    setEditorTab(initialTab);
+    setEditorOpen(true);
+    const vRes = await fetchProductVersions(firebaseUser, prod.id);
+    if (vRes.ok) setVersions(vRes.versions);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    const payload: Partial<ExtendedProductRecord> = {
+      ...form,
+      tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
+      tableOfContents: tocInput.split('\n').map((t) => t.trim()).filter(Boolean),
+    };
+    const res = await saveAdminProduct(firebaseUser, payload, editing?.id);
+    setSaving(false);
+    if (!res.ok || !res.product) {
+      notify(res.error || 'Could not save product.', 'error');
+      return;
+    }
+    notify(editing ? 'Product updated.' : 'Product created as draft.', 'success');
+    setEditing(res.product);
+    setForm(res.product);
+    await loadAll();
+  };
+
+  const handlePdfUpload = async (file: File | null) => {
+    if (!file || !editing) {
+      if (!editing) notify('Save the product first before uploading PDF files.', 'info');
+      return;
+    }
+    if (file.size === 0 || file.size > MAX_PDF_UPLOAD_BYTES) {
+      notify('PDF file must be between 1 byte and 25 MB.', 'error');
+      return;
+    }
+    const head = await file.slice(0, 8).arrayBuffer();
+    if (!hasPdfMagicBytes(new Uint8Array(head))) {
+      notify('Selected file is not a valid PDF document.', 'error');
+      return;
+    }
+    setUploading(true);
+    setUploadPct(0);
+    const res = await uploadProductPdfWithProgress(firebaseUser, editing.id, file, {
+      kind: uploadKind,
+      version: uploadVersion.trim() || editing.version || '1.0',
+      changeNotes,
+      updateEligible,
+      onProgress: (pct) => setUploadPct(pct),
+    });
+    setUploading(false);
+    setUploadPct(null);
+    if (!res.ok || !res.product) {
+      notify(res.error || 'Upload failed.', 'error');
+      return;
+    }
+    notify(
+      uploadKind === 'sample_pdf'
+        ? `Uploaded free sample (${res.file?.sizeLabel}).`
+        : `Uploaded v${uploadVersion} (${res.file?.sizeLabel}) — existing entitlements preserved.`,
+      'success'
+    );
+    setEditing(res.product);
+    setForm(res.product);
+    const vRes = await fetchProductVersions(firebaseUser, editing.id);
+    if (vRes.ok) setVersions(vRes.versions);
+    await loadAll();
+  };
+
+  const handleRollback = async (ver: ProductVersionRecord) => {
+    if (!editing) return;
+    const res = await rollbackProductVersion(firebaseUser, editing.id, ver.id);
+    if (!res.ok || !res.product) {
+      notify(res.error || 'Rollback failed.', 'error');
+      return;
+    }
+    notify(`Rolled back active edition to v${ver.version}.`, 'success');
+    setEditing(res.product);
+    setForm(res.product);
+    const vRes = await fetchProductVersions(firebaseUser, editing.id);
+    if (vRes.ok) setVersions(vRes.versions);
+    await loadAll();
+  };
+
+  const handleAction = async (
+    prod: ExtendedProductRecord,
+    action: 'archive' | 'delete' | 'restore' | 'publish' | 'unpublish' | 'toggle-featured' | 'submit-review'
+  ) => {
+    const res = await performAdminProductAction(firebaseUser, prod.id, action);
+    if (!res.ok) {
+      notify(res.error || 'Action failed.', 'error');
+      return;
+    }
+    notify(`Updated "${prod.title}".`, 'success');
+    await loadAll();
+  };
+
+  const handleDuplicate = async (prod: ExtendedProductRecord) => {
+    const res = await duplicateAdminProduct(firebaseUser, prod.id);
+    if (!res.ok) {
+      notify(res.error || 'Duplicate failed.', 'error');
+      return;
+    }
+    notify(`Created draft copy of "${prod.title}".`, 'success');
+    await loadAll();
+  };
+
+  const handleBulk = async (action: 'publish' | 'unpublish' | 'archive' | 'delete' | 'restore' | 'feature') => {
+    if (selectedIds.length === 0) return;
+    const res = await bulkAdminProductAction(firebaseUser, selectedIds, action);
+    if (!res.ok) {
+      notify(res.error || 'Bulk operation failed.', 'error');
+      return;
+    }
+    notify(`Bulk ${action} completed (${res.updatedCount} product(s)).`, 'success');
+    setSelectedIds([]);
+    await loadAll();
+  };
+
+  const handlePreviewPdf = async (prodId: string) => {
+    const res = await requestAdminPdfPreviewUrl(firebaseUser, prodId);
+    if (!res.ok || !res.downloadUrl) {
+      notify(res.error || 'Could not generate preview link.', 'error');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = res.downloadUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Analytics KPI Strip */}
+      {analytics && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
+          {[
+            { label: 'Total Products', value: analytics.totalProducts },
+            { label: 'Published', value: analytics.publishedProducts },
+            { label: 'Pending Review', value: analytics.pendingVerification },
+            { label: 'Product Views', value: analytics.totalViews },
+            { label: 'Downloads', value: analytics.totalDownloads },
+            { label: 'Alerts', value: analytics.suspiciousAlertsCount, warn: analytics.suspiciousAlertsCount > 0 },
+          ].map((k) => (
+            <div key={k.label} className="border border-[#0B132B]/10 bg-white p-3.5 dark:border-white/10 dark:bg-[#0E1833]">
+              <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">{k.label}</p>
+              <p className={`font-editorial mt-1 text-2xl font-bold tabular-nums ${k.warn ? 'text-rose-600' : 'text-[#0B132B] dark:text-[#FAF9F6]'}`}>
+                {k.value}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {alerts.length > 0 && (
+        <div className="flex items-start gap-2.5 border border-amber-500/40 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <p>
+            <strong>{alerts.length} suspicious download burst(s)</strong> flagged in audit logs. Inspect Downloads &amp; Audit Logs to verify account activity.
+          </p>
+        </div>
+      )}
+
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#64748B]" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search title, ID, slug, exam..."
+              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] py-2 pl-8 pr-3 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+          >
+            <option value="all">All Active</option>
+            <option value="published">Published</option>
+            <option value="pending_review">Pending Review</option>
+            <option value="verified">Verified</option>
+            <option value="draft">Draft</option>
+            <option value="correction_required">Correction Required</option>
+            <option value="archived">Archived</option>
+            <option value="trash">Trash</option>
+          </select>
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+          >
+            <option value="updated">Sort: Recently Updated</option>
+            <option value="title">Sort: Title A–Z</option>
+            <option value="price">Sort: Price High–Low</option>
+            <option value="sales">Sort: Bestsellers</option>
+          </select>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreate}
+          className="inline-flex items-center gap-1.5 bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Add Product</span>
+        </button>
+      </div>
+
+      {/* Bulk Bar */}
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border border-[#D4AF37]/50 bg-[#D4AF37]/10 px-4 py-2.5 text-xs">
+          <span className="font-semibold">{selectedIds.length} selected:</span>
+          {(['feature', 'unpublish', 'archive', 'delete', 'restore'] as const).map((act) => (
+            <button
+              key={act}
+              type="button"
+              onClick={() => handleBulk(act)}
+              className="border border-[#0B132B]/20 bg-white px-2.5 py-1 font-medium capitalize hover:border-[#D4AF37] dark:bg-[#0E1833] cursor-pointer"
+            >
+              {act}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setSelectedIds([])}
+            className="ml-auto text-[#64748B] hover:underline cursor-pointer"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {/* Table */}
+      <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+        {loading ? (
+          <div className="flex items-center justify-center gap-2 p-10 text-xs text-[#64748B]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>Loading products...</span>
+          </div>
+        ) : (
+          <table className="w-full min-w-[820px] text-left text-xs">
+            <thead className="border-b border-[#0B132B]/10 text-[#64748B] dark:border-white/10">
+              <tr>
+                <th className="w-9 px-3 py-3">
+                  <input
+                    type="checkbox"
+                    checked={sortedProducts.length > 0 && selectedIds.length === sortedProducts.length}
+                    onChange={(e) => setSelectedIds(e.target.checked ? sortedProducts.map((p) => p.id) : [])}
+                  />
+                </th>
+                <th className="px-3 py-3 font-medium">Product</th>
+                <th className="px-3 py-3 font-medium">Price</th>
+                <th className="px-3 py-3 font-medium">Files / Ver.</th>
+                <th className="px-3 py-3 font-medium">Workflow</th>
+                <th className="px-3 py-3 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+              {sortedProducts.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-[#64748B]">
+                    No products match the current filter.
+                  </td>
+                </tr>
+              ) : (
+                sortedProducts.map((p) => {
+                  const wf = p.verificationStatus || (p.status === 'published' ? 'published' : 'draft');
+                  return (
+                    <tr key={p.id} className="hover:bg-[#FAF9F6] dark:hover:bg-[#162440]/40">
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(p.id)}
+                          onChange={() => toggleSelect(p.id)}
+                        />
+                      </td>
+                      <td className="px-3 py-3">
+                        <div className="flex items-center gap-2.5">
+                          {p.coverImage ? (
+                            <img src={p.coverImage} alt="" className="h-10 w-8 rounded object-cover" />
+                          ) : (
+                            <div className="flex h-10 w-8 items-center justify-center rounded bg-[#071426] text-[10px] font-bold text-[#F9D978]">
+                              PDF
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{p.title}</p>
+                            <p className="truncate font-mono text-[10px] text-[#64748B]">
+                              {p.id} · /{p.slug}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 tabular-nums">
+                        {p.isFree ? (
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">FREE</span>
+                        ) : (
+                          <>
+                            <span className="font-semibold">{formatINR(p.discountedPricePaise)}</span>
+                            {p.discountedPricePaise < p.regularPricePaise && (
+                              <span className="ml-1.5 text-[10px] text-[#64748B] line-through">
+                                {formatINR(p.regularPricePaise)}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td className="px-3 py-3">
+                        <p className="font-medium">v{p.version} · {p.fileSize}</p>
+                        <p className="text-[10px] text-[#64748B]">
+                          {p.hasPdfAttached ? 'PDF attached' : 'No PDF'}
+                          {p.hasSampleAttached ? ' · Sample ✓' : ''}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className={`inline-block border px-2 py-0.5 text-[10px] font-semibold capitalize ${STATUS_BADGES[wf] || STATUS_BADGES.draft}`}>
+                          {p.deletedAt ? 'deleted' : wf.replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {!p.deletedAt ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleAction(p, 'toggle-featured')}
+                                title="Toggle Featured"
+                                className={`p-1.5 cursor-pointer ${p.featured ? 'text-[#D4AF37]' : 'text-[#94A3B8] hover:text-[#D4AF37]'}`}
+                              >
+                                <Star className="h-3.5 w-3.5" fill={p.featured ? 'currentColor' : 'none'} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(p, 'general')}
+                                title="Edit Product"
+                                className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white cursor-pointer"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(p, 'files')}
+                                title="PDF & Sample Files"
+                                className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white cursor-pointer"
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicate(p)}
+                                title="Duplicate"
+                                className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white cursor-pointer"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                              {wf === 'draft' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAction(p, 'submit-review')}
+                                  title="Submit for Verification"
+                                  className="p-1.5 text-[#8C6D14] hover:text-[#D4AF37] cursor-pointer"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {wf === 'verified' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAction(p, 'publish')}
+                                  title="Publish Live"
+                                  className="p-1.5 text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {p.status === 'published' && (
+                                <a
+                                  href={`/product/${p.slug}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="View Live Page"
+                                  className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleAction(p, 'archive')}
+                                title="Archive"
+                                className="p-1.5 text-[#64748B] hover:text-amber-700 cursor-pointer"
+                              >
+                                <Archive className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleAction(p, 'delete')}
+                                title="Move to Trash"
+                                className="p-1.5 text-rose-600 hover:text-rose-800 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleAction(p, 'restore')}
+                              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>Restore</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {requireVerification && (
+        <p className="text-[11px] text-[#64748B]">
+          Verification gate active: new products must be reviewed and approved inside the Verification Centre before going live.
+        </p>
+      )}
+
+      {/* Professional Tabbed Product Editor Modal */}
+      {editorOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#071426]/75 p-3 backdrop-blur-sm">
+          <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden border border-[#D4AF37]/40 bg-white shadow-2xl dark:bg-[#0E1833]">
+            <div className="flex items-center justify-between border-b border-[#0B132B]/10 px-5 py-3.5 dark:border-white/10">
+              <div>
+                <h3 className="font-editorial text-lg font-bold">
+                  {editing ? `Edit: ${editing.title}` : 'New Digital Product'}
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  {editing ? `ID: ${editing.id} · v${editing.version}` : 'Save product details first to attach private PDFs and versions.'}
+                </p>
+              </div>
+              <button type="button" onClick={() => setEditorOpen(false)} className="p-1.5 text-[#64748B] hover:text-[#0B132B] cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex gap-1 overflow-x-auto border-b border-[#0B132B]/10 bg-[#FAF9F6] px-4 py-2 dark:border-white/10 dark:bg-[#071426]/50">
+              {([
+                ['general', 'General & Exam'],
+                ['pricing', 'Pricing & Access'],
+                ['files', 'PDF & Sample'],
+                ['versions', `Versions (${versions.length})`],
+                ['seo', 'SEO & Visibility'],
+              ] as [EditorTab, string][]).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setEditorTab(id)}
+                  className={`whitespace-nowrap px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                    editorTab === id
+                      ? 'bg-[#0B132B] text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]'
+                      : 'text-[#64748B] hover:text-[#0B132B] dark:hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleSave} className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+              {editorTab === 'general' && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-medium">Product Title *</label>
+                    <input
+                      required
+                      value={form.title || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">URL Slug</label>
+                    <input
+                      value={form.slug || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, slug: e.target.value }))}
+                      placeholder="auto-from-title"
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 font-mono dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Category</label>
+                    <select
+                      value={form.categoryId || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, categoryId: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    >
+                      {categories.filter((c) => !c.deletedAt).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.parentId ? '↳ ' : ''}{c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Examination Name</label>
+                    <input
+                      value={form.examName || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, examName: e.target.value }))}
+                      placeholder="e.g. TPSC Combined / JRBT"
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block font-medium">Exam Year</label>
+                      <input
+                        value={form.examYear || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, examYear: e.target.value }))}
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium">Language</label>
+                      <input
+                        value={form.language || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, language: e.target.value }))}
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Subject</label>
+                    <input
+                      value={form.subject || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, subject: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Author / Publisher</label>
+                    <input
+                      value={form.author || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, author: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+                    <div>
+                      <label className="mb-1 block font-medium">Pages</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={form.pages ?? 0}
+                        onChange={(e) => setForm((p) => ({ ...p, pages: Number(e.target.value) }))}
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium">Questions</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={form.questionCount ?? ''}
+                        onChange={(e) => setForm((p) => ({ ...p, questionCount: e.target.value ? Number(e.target.value) : undefined }))}
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium">Format</label>
+                      <input
+                        value={form.fileFormat || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, fileFormat: e.target.value }))}
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-medium">Cover Image URL</label>
+                    <div className="flex gap-1.5">
+                      <input
+                        value={form.coverImage || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, coverImage: e.target.value }))}
+                        placeholder="/api/media/... or https://..."
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setMediaTarget('cover')}
+                        className="shrink-0 border border-[#0B132B]/20 px-3 py-2 hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-medium">Short Description</label>
+                    <textarea
+                      rows={2}
+                      value={form.shortDescription || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, shortDescription: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-medium">Full Description</label>
+                    <textarea
+                      rows={4}
+                      value={form.fullDescription || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, fullDescription: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-medium">Tags (comma-separated)</label>
+                    <input
+                      value={tagsInput}
+                      onChange={(e) => setTagsInput(e.target.value)}
+                      placeholder="Tripura GK, TPSC, 2026"
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-medium">Table of Contents (one chapter per line)</label>
+                    <textarea
+                      rows={3}
+                      value={tocInput}
+                      onChange={(e) => setTocInput(e.target.value)}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {editorTab === 'pricing' && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex items-center gap-2 sm:col-span-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.isFree)}
+                      onChange={(e) => setForm((p) => ({ ...p, isFree: e.target.checked }))}
+                    />
+                    <span className="font-semibold">Free Resource (₹0 access)</span>
+                  </label>
+                  <div>
+                    <label className="mb-1 block font-medium">Regular Price (INR ₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={Boolean(form.isFree)}
+                      value={Math.round((form.regularPricePaise || 0) / 100)}
+                      onChange={(e) => setForm((p) => ({ ...p, regularPricePaise: Math.max(0, Number(e.target.value)) * 100 }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Sale Price (INR ₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={Boolean(form.isFree)}
+                      value={Math.round((form.discountedPricePaise || 0) / 100)}
+                      onChange={(e) => setForm((p) => ({ ...p, discountedPricePaise: Math.max(0, Number(e.target.value)) * 100 }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Sale Start Date</label>
+                    <input
+                      type="datetime-local"
+                      value={form.saleStartAt ? form.saleStartAt.slice(0, 16) : ''}
+                      onChange={(e) => setForm((p) => ({ ...p, saleStartAt: e.target.value ? new Date(e.target.value).toISOString() : undefined }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Sale End Date</label>
+                    <input
+                      type="datetime-local"
+                      value={form.saleEndAt ? form.saleEndAt.slice(0, 16) : ''}
+                      onChange={(e) => setForm((p) => ({ ...p, saleEndAt: e.target.value ? new Date(e.target.value).toISOString() : undefined }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Download Limit per Order</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={form.downloadLimit ?? 5}
+                      onChange={(e) => setForm((p) => ({ ...p, downloadLimit: Number(e.target.value) }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Access Validity (Days)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={3650}
+                      value={form.accessDurationDays ?? 365}
+                      onChange={(e) => setForm((p) => ({ ...p, accessDurationDays: Number(e.target.value) }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-4 sm:col-span-2 pt-2">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={Boolean(form.featured)} onChange={(e) => setForm((p) => ({ ...p, featured: e.target.checked }))} />
+                      <span>Featured</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={Boolean(form.bestseller)} onChange={(e) => setForm((p) => ({ ...p, bestseller: e.target.checked }))} />
+                      <span>Bestseller Badge</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={Boolean(form.isBundle)} onChange={(e) => setForm((p) => ({ ...p, isBundle: e.target.checked }))} />
+                      <span>Bundle Package</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {editorTab === 'files' && (
+                <div className="space-y-4">
+                  {!editing ? (
+                    <div className="border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-4">
+                      Save the product details first, then return to this tab to upload the private main PDF and free sample PDF.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="border border-[#0B132B]/10 p-3 dark:border-white/10">
+                          <p className="font-semibold">Main Paid PDF</p>
+                          <p className="mt-1 text-[#64748B]">
+                            {editing.hasPdfAttached ? `${editing.pdfFileName || 'Attached'} · ${editing.fileSize}` : 'No PDF uploaded yet'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => handlePreviewPdf(editing.id)}
+                            className="mt-2 inline-flex items-center gap-1 font-semibold text-[#8C6D14] hover:underline cursor-pointer"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open 5-min Admin Preview</span>
+                          </button>
+                        </div>
+                        <div className="border border-[#0B132B]/10 p-3 dark:border-white/10">
+                          <p className="font-semibold">Free Sample PDF</p>
+                          <p className="mt-1 text-[#64748B]">
+                            {editing.hasSampleAttached ? `${editing.sampleFileName} · ${editing.sampleSizeLabel}` : 'Using auto-generated preview cover'}
+                          </p>
+                          <a
+                            href={`/api/products/${encodeURIComponent(editing.id)}/sample`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-2 inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open Public Sample</span>
+                          </a>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3 border border-dashed border-[#0B132B]/25 bg-[#FAF9F6] p-4 dark:border-white/20 dark:bg-[#0B132B]/40">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block font-medium">File Slot</label>
+                            <select
+                              value={uploadKind}
+                              onChange={(e) => setUploadKind(e.target.value as 'main_pdf' | 'sample_pdf')}
+                              className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 dark:border-white/20 dark:bg-[#0E1833]"
+                            >
+                              <option value="main_pdf">Main Private Paid PDF (New Version)</option>
+                              <option value="sample_pdf">Public Free Sample PDF</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-1 block font-medium">Version Number</label>
+                            <input
+                              value={uploadVersion}
+                              onChange={(e) => setUploadVersion(e.target.value)}
+                              placeholder="1.1"
+                              className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 font-mono dark:border-white/20 dark:bg-[#0E1833]"
+                            />
+                          </div>
+                        </div>
+                        {uploadKind === 'main_pdf' && (
+                          <>
+                            <input
+                              value={changeNotes}
+                              onChange={(e) => setChangeNotes(e.target.value)}
+                              placeholder="Change notes (e.g. Updated 2026 budget statistics & corrected Q14)"
+                              className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 dark:border-white/20 dark:bg-[#0E1833]"
+                            />
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={updateEligible}
+                                onChange={(e) => setUpdateEligible(e.target.checked)}
+                              />
+                              <span>Notify existing customers that an updated edition is available</span>
+                            </label>
+                          </>
+                        )}
+                        <label className="inline-flex items-center gap-2 bg-[#0B132B] px-4 py-2 font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer">
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>{uploading ? `Uploading ${uploadPct ?? 0}%...` : 'Choose PDF (max 25 MB)'}</span>
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf"
+                            disabled={uploading}
+                            className="sr-only"
+                            onChange={(e) => {
+                              void handlePdfUpload(e.target.files?.[0] || null);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        {uploadPct !== null && (
+                          <div className="h-2 w-full overflow-hidden bg-slate-200 dark:bg-slate-800">
+                            <div className="h-full bg-[#D4AF37] transition-all" style={{ width: `${uploadPct}%` }} />
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {editorTab === 'versions' && (
+                <div className="space-y-3">
+                  {versions.length === 0 ? (
+                    <p className="text-[#64748B]">No uploaded edition versions recorded yet.</p>
+                  ) : (
+                    versions.map((v) => (
+                      <div key={v.id} className="flex flex-wrap items-center justify-between gap-3 border border-[#0B132B]/10 p-3 dark:border-white/10">
+                        <div>
+                          <p className="font-semibold">
+                            <History className="mr-1 inline h-3.5 w-3.5 text-[#D4AF37]" />
+                            v{v.version} — {v.fileName} ({v.sizeLabel})
+                            {v.isCurrent && <span className="ml-2 text-emerald-700 dark:text-emerald-400">Active</span>}
+                          </p>
+                          <p className="text-[11px] text-[#64748B]">{v.changeNotes}</p>
+                          <p className="font-mono text-[10px] text-[#94A3B8]">
+                            {v.releaseDate.slice(0, 10)} · {v.uploadedBy}
+                          </p>
+                        </div>
+                        {!v.isCurrent && (
+                          <button
+                            type="button"
+                            onClick={() => handleRollback(v)}
+                            className="border border-[#0B132B]/20 px-3 py-1.5 font-semibold hover:border-[#D4AF37] cursor-pointer"
+                          >
+                            Rollback to v{v.version}
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {editorTab === 'seo' && (
+                <div className="grid grid-cols-1 gap-3">
+                  <div>
+                    <label className="mb-1 block font-medium">SEO Title</label>
+                    <input
+                      value={form.seoTitle || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, seoTitle: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Meta Description</label>
+                    <textarea
+                      rows={3}
+                      value={form.metaDescription || ''}
+                      onChange={(e) => setForm((p) => ({ ...p, metaDescription: e.target.value }))}
+                      className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium">Social Sharing Image (OG Image URL)</label>
+                    <div className="flex gap-1.5">
+                      <input
+                        value={form.seoImage || ''}
+                        onChange={(e) => setForm((p) => ({ ...p, seoImage: e.target.value }))}
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setMediaTarget('seo')}
+                        className="shrink-0 border border-[#0B132B]/20 px-3 py-2 hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block font-medium">Visibility</label>
+                      <select
+                        value={form.visibility || 'public'}
+                        onChange={(e) => setForm((p) => ({ ...p, visibility: e.target.value as 'public' | 'hidden' | 'unlisted' }))}
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      >
+                        <option value="public">Public Storefront</option>
+                        <option value="unlisted">Unlisted (Direct URL only)</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium">Scheduled Publish</label>
+                      <input
+                        type="datetime-local"
+                        value={form.scheduledPublishAt ? form.scheduledPublishAt.slice(0, 16) : ''}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            scheduledPublishAt: e.target.value ? new Date(e.target.value).toISOString() : undefined,
+                          }))
+                        }
+                        className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 border-t border-[#0B132B]/10 pt-4 dark:border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setEditorOpen(false)}
+                  className="border border-[#0B132B]/20 px-4 py-2 font-semibold dark:border-white/20 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 bg-[#0B132B] px-5 py-2 font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer"
+                >
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{editing ? 'Save Changes' : 'Create Product'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {mediaTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#071426]/80 p-4">
+          <div className="max-h-[85vh] w-full max-w-4xl overflow-y-auto border border-[#D4AF37]/40 bg-white p-5 dark:bg-[#0E1833]">
+            <div className="mb-3 flex items-center justify-between">
+              <h4 className="text-sm font-bold">Select Image from Media Library</h4>
+              <button type="button" onClick={() => setMediaTarget(null)} className="p-1 cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <AdminMediaLibrary
+              onSelect={(item) => {
+                if (mediaTarget === 'cover') setForm((p) => ({ ...p, coverImage: item.url }));
+                else if (mediaTarget === 'seo') setForm((p) => ({ ...p, seoImage: item.url }));
+                setMediaTarget(null);
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

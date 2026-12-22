@@ -401,30 +401,17 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
   const handleSampleDownload = async () => {
     setDownloadingSample(true);
     try {
-      const res = await fetch('/api/downloads/request-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productId: product.id,
-          orderId: 'SAMPLE-PREVIEW',
-          buyerEmail: 'preview@netoday.in',
-          ttlMinutes: 5,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.downloadUrl) {
-        const a = document.createElement('a');
-        a.href = data.downloadUrl;
-        a.rel = 'noopener';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        notify('Sample preview PDF download started.', 'success');
-      } else {
-        notify(data.error || 'Could not prepare sample PDF.', 'error');
-      }
+      const sampleUrl = `/api/products/${encodeURIComponent(product.id)}/sample`;
+      const a = document.createElement('a');
+      a.href = sampleUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      notify('Free sample PDF preview opened.', 'success');
     } catch {
-      notify('Network error preparing sample PDF.', 'error');
+      notify('Could not open sample PDF preview.', 'error');
     } finally {
       setDownloadingSample(false);
     }

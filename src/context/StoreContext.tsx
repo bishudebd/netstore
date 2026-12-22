@@ -72,6 +72,7 @@ import {
   type SiteConfig,
 } from '../shared/siteBuilder';
 import { fetchPublicSiteConfig } from '../lib/adminApi';
+import { fetchPublicCategories, fetchPublicProducts } from '../lib/productApi';
 
 export interface ToastItem {
   id: string;
@@ -297,9 +298,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeCampaigns, setActiveCampaigns] = useState<MarketingCampaign[]>([]);
 
   const refreshSiteConfig = useCallback(async () => {
-    const res = await fetchPublicSiteConfig();
+    const [res, liveProducts, liveCategories] = await Promise.all([
+      fetchPublicSiteConfig(),
+      fetchPublicProducts(),
+      fetchPublicCategories(),
+    ]);
     setSiteConfig(res.config);
     setActiveCampaigns(res.campaigns);
+    if (liveProducts.length > 0) setProducts(liveProducts);
+    if (liveCategories.length > 0) setCategories(liveCategories);
   }, []);
 
   useEffect(() => {
@@ -776,6 +783,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             productId: entitlement.productId,
             orderId: entitlement.orderId,
             buyerEmail: session.email,
+            userId: session.isDemoSession ? 'demo-customer-01' : session.uid,
             ttlMinutes: settings.signedUrlTtlMinutes,
           }),
         });

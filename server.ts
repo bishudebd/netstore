@@ -12,6 +12,7 @@ import { isPreviewHost, isRouteGone, parsePathToRoute, resolveRedirect } from '.
 import { generateRobotsTxt, generateSitemapXml } from './src/shared/seo.ts';
 import { SEO_CATEGORIES, SEO_PRODUCTS } from './src/shared/seoCatalog.ts';
 import { renderGoneHtml, renderSsrHtml } from './src/shared/ssrRenderer.ts';
+import { registerPhase3BinaryRoutes, registerPhase3Routes } from './src/server/productRoutes.ts';
 import {
   formatFileSize,
   hasPdfMagicBytes,
@@ -313,6 +314,9 @@ function signDownloadToken(payload: {
   orderId: string;
   watermarkRef: string;
   exp: number;
+  tokenId?: string;
+  kind?: 'main_pdf' | 'sample_pdf' | 'admin_preview';
+  userId?: string;
 }): string {
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
@@ -327,6 +331,9 @@ function verifyDownloadToken(token: string): {
   orderId: string;
   watermarkRef: string;
   exp: number;
+  tokenId?: string;
+  kind?: 'main_pdf' | 'sample_pdf' | 'admin_preview';
+  userId?: string;
 } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -490,8 +497,30 @@ async function startServer() {
     }
   );
 
+  // Phase 3 binary versioned PDF / Free Sample upload route MUST come before express.json()
+  registerPhase3BinaryRoutes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
+    storeMode: STORE_MODE,
+    signDownloadToken,
+    verifyDownloadToken,
+  });
+
   // JSON parsing for standard API endpoints
   app.use(express.json({ limit: '1mb' }));
+
+  // Phase 3 JSON, storefront, customer library, hardened download, verification & analytics routes
+  registerPhase3Routes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
+    storeMode: STORE_MODE,
+    signDownloadToken,
+    verifyDownloadToken,
+  });
 
   // ---------------------------------------------------------------------------
   // Admin PDF Source Management (External HTTPS Link or Uploaded Private PDF)
@@ -572,25 +601,7 @@ async function startServer() {
     return res.json({ ok: true, productId });
   });
 
-  app.post('/api/admin/products/:productId/pdf/preview-token', async (req: Request, res: Response) => {
-    if (!(await requireAdminPdfAccess(req, res))) return;
-    const productId = sanitizeProductId(String(req.params.productId || ''));
-    if (!productId || !pdfRegistry.has(productId)) {
-      return res.status(404).json({ ok: false, error: 'No PDF is currently attached to this product.' });
-    }
-    const exp = Date.now() + 5 * 60_000;
-    const token = signDownloadToken({
-      productId,
-      orderId: 'ADMIN-VERIFY',
-      watermarkRef: 'ADMIN VERIFICATION',
-      exp,
-    });
-    return res.json({
-      ok: true,
-      downloadUrl: `/api/downloads/file/${encodeURIComponent(token)}`,
-      expiresAt: new Date(exp).toISOString(),
-    });
-  });
+  // (Superseded preview-token handler is now registered inside registerPhase3Routes)
 
   // ---------------------------------------------------------------------------
   // Dynamic Website Builder, Appearance Tokens, Revisions, RBAC & Marketing APIs
@@ -1916,129 +1927,8 @@ async function startServer() {
   // ---------------------------------------------------------------------------
   // Short-Lived Signed PDF Download Delivery (5–10 Minute TTL)
   // ---------------------------------------------------------------------------
-  const downloadTokenSchema = z.object({
-    productId: z.string().min(1).max(80),
-    orderId: z.string().min(1).max(80),
-    buyerEmail: z.string().email().max(160),
-    ttlMinutes: z.number().min(5).max(10).optional(),
-  });
-
-  app.post('/api/downloads/request-token', (req: Request, res: Response) => {
-    if (!checkRateLimit(`dl:${getClientIp(req)}`, 30, 60_000)) {
-      return res.status(429).json({ ok: false, error: 'Too many download requests. Please wait briefly.' });
-    }
-
-    const parsed = downloadTokenSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ ok: false, error: 'Invalid download request.' });
-    }
-
-    const product = SERVER_CATALOG.find((p) => p.id === parsed.data.productId);
-    const attachedPdf = pdfRegistry.get(parsed.data.productId);
-    if (!product && !attachedPdf) {
-      return res.status(404).json({ ok: false, error: 'Requested digital product was not found.' });
-    }
-
-    const ttlMinutes = parsed.data.ttlMinutes ?? 8;
-    const exp = Date.now() + ttlMinutes * 60_000;
-    const watermarkRef = `${parsed.data.orderId} | ${maskEmail(parsed.data.buyerEmail)}`;
-    const token = signDownloadToken({
-      productId: parsed.data.productId,
-      orderId: parsed.data.orderId,
-      watermarkRef,
-      exp,
-    });
-
-    return res.json({
-      ok: true,
-      downloadUrl: `/api/downloads/file/${encodeURIComponent(token)}`,
-      expiresAt: new Date(exp).toISOString(),
-      ttlMinutes,
-      watermarkRef,
-    });
-  });
-
-  app.get('/api/downloads/file/:token', async (req: Request, res: Response) => {
-    const rawToken = req.params.token;
-    if (typeof rawToken !== 'string') {
-      return res.status(400).send('Invalid download token.');
-    }
-
-    const verified = verifyDownloadToken(decodeURIComponent(rawToken));
-    if (!verified) {
-      return res.status(403).send('Download link is invalid or has expired (links stay valid for 5–10 minutes).');
-    }
-
-    // 1. Check if admin attached a real uploaded PDF file or external HTTPS PDF URL
-    const attachedPdf = pdfRegistry.get(verified.productId);
-    if (attachedPdf) {
-      if (attachedPdf.sourceType === 'upload' && attachedPdf.storagePath) {
-        const resolvedFile = resolveConfinedUploadPath(attachedPdf.storagePath);
-        if (resolvedFile && fs.existsSync(resolvedFile)) {
-          const safeName = sanitizePdfFileName(attachedPdf.fileName);
-          res.setHeader('Content-Type', 'application/pdf');
-          res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
-          res.setHeader('Cache-Control', 'no-store, max-age=0');
-          return res.sendFile(resolvedFile);
-        }
-      } else if (attachedPdf.sourceType === 'url' && attachedPdf.externalUrl) {
-        const check = validateExternalPdfUrl(attachedPdf.externalUrl);
-        if (check.ok && check.normalizedUrl) {
-          res.setHeader('Cache-Control', 'no-store, max-age=0');
-          return res.redirect(302, check.normalizedUrl);
-        }
-      }
-    }
-
-    const product = SERVER_CATALOG.find((p) => p.id === verified.productId);
-    if (!product) {
-      return res.status(404).send('Digital file not found.');
-    }
-
-    try {
-      const pdfBytes = await generateBrandedA4Pdf({
-        title: product.title,
-        subtitle: `${product.category} — ${product.fileFormat} (${product.pages} planned pages)`,
-        category: product.category,
-        version: product.version,
-        orderId: verified.orderId,
-        watermarkRef: verified.watermarkRef,
-        tableOfContents: product.tableOfContents,
-        isSample: STORE_MODE === 'demo' || product.version.includes('demo'),
-        sections: [
-          {
-            heading: 'Edition Preview Notice',
-            body: product.samplePreviewNote,
-          },
-          {
-            heading: 'Syllabus & Verification Workflow',
-            body: 'Before releasing paid examinations, MCQs, or current affairs digests to customers, NEToday Digital Store requires editorial source checks, duplicate detection, and manual sign-off inside the Product Review Queue.',
-          },
-        ],
-        mcqs:
-          product.id === 'prod-tripura-gk-500'
-            ? [
-                {
-                  q: '[Sample Format] Which city is the state capital of Tripura?',
-                  options: ['Dharmanagar', 'Agartala', 'Udaipur', 'Ambassa'],
-                  answerIndex: 1,
-                  explanation: 'Agartala is the capital city of Tripura in West Tripura district.',
-                  source: 'Official Tripura State Portal (Demo Sample)',
-                },
-              ]
-            : undefined,
-      });
-
-      const safeFilename = `${product.slug}-${product.version}.pdf`.replace(/[^a-zA-Z0-9._-]/g, '-');
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
-      res.setHeader('Cache-Control', 'no-store, max-age=0');
-      res.send(Buffer.from(pdfBytes));
-    } catch (err) {
-      console.error('PDF generation failed:', err);
-      res.status(500).send('Unable to generate PDF document.');
-    }
-  });
+  // (Hardened /api/downloads/request-token and watermarked streaming /api/downloads/file/:token
+  // are registered in registerPhase3Routes above.)
 
   // Preview generator for AI Product Studio drafts (downloads real PDF draft)
   const previewPdfSchema = z.object({

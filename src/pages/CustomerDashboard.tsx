@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Package,
@@ -9,11 +9,14 @@ import {
   LogOut,
   FileText,
   MailWarning,
+  Sparkles,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../data/catalog';
 import { ProductCard } from '../components/ProductCard';
 import { AppLink } from '../components/AppLink';
+import { fetchCustomerLibrary } from '../lib/productApi';
+import type { DownloadAuditRecord, ManagedEntitlement } from '../shared/productCatalog';
 
 type Tab = 'overview' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
 
@@ -39,6 +42,22 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
   const [displayName, setDisplayName] = useState(session?.displayName || '');
   const [phone, setPhone] = useState(session?.phone || '');
   const [stateName, setStateName] = useState(session?.state || 'Tripura');
+  const [serverEnts, setServerEnts] = useState<ManagedEntitlement[] | null>(null);
+  const [serverLogs, setServerLogs] = useState<DownloadAuditRecord[] | null>(null);
+
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    const uid = session.isDemoSession ? 'demo-customer-01' : session.uid;
+    void fetchCustomerLibrary(uid, session.email).then((res) => {
+      if (!active || !res.ok) return;
+      if (res.entitlements.length > 0) setServerEnts(res.entitlements);
+      if (res.downloadLogs.length > 0) setServerLogs(res.downloadLogs);
+    });
+    return () => {
+      active = false;
+    };
+  }, [session?.uid, session?.email, session?.isDemoSession]);
 
   if (!session) {
     return (
@@ -66,13 +85,16 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
     ? orders.filter((o) => o.userId === session.uid || o.userId === 'demo-customer-01')
     : orders.filter((o) => o.userId === session.uid || o.userEmail === session.email);
 
-  const myEnts = session.isDemoSession
+  const fallbackEnts = session.isDemoSession
     ? entitlements.filter((e) => e.userId === session.uid || e.userId === 'demo-customer-01')
     : entitlements.filter((e) => e.userId === session.uid);
 
-  const myLogs = downloadLogs.filter(
+  const myEnts = (serverEnts && serverEnts.length > 0 ? serverEnts : fallbackEnts) as (typeof fallbackEnts[number] & Partial<ManagedEntitlement>)[];
+
+  const fallbackLogs = downloadLogs.filter(
     (l) => l.userId === session.uid || (session.isDemoSession && l.userId === 'demo-customer-01')
   );
+  const myLogs = serverLogs && serverLogs.length > 0 ? serverLogs : fallbackLogs;
   const myWishlist = products.filter((p) => wishlist.includes(p.id));
   const myTickets = tickets.filter((t) => t.userId === session.uid || t.userEmail === session.email);
 
@@ -295,30 +317,63 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                   <div className="mt-5 divide-y divide-[#0B132B]/10 dark:divide-white/10">
                     {myEnts.map((ent) => {
                       const exhausted = ent.downloadsUsed >= ent.downloadLimit;
+                      const prodMatch = products.find((p) => p.id === ent.productId);
+                      const coverSrc = ent.productCoverImage || prodMatch?.coverImage;
+                      const hasUpdate = Boolean(ent.updateAvailable && ent.currentVersion && ent.currentVersion !== ent.purchasedVersion);
                       return (
                         <div key={ent.id} className="flex flex-col justify-between gap-4 py-4 sm:flex-row sm:items-center">
-                          <div>
-                            <p className="font-editorial text-lg font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-                              {ent.productTitle}
-                            </p>
-                            <p className="mt-0.5 text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
-                              {ent.fileFormat} · v{ent.version} · {ent.downloadsUsed}/{ent.downloadLimit} used · Expires {ent.expiresAt}
-                            </p>
-                            {ent.revoked && (
-                              <p className="mt-1 text-xs font-medium text-rose-600">
-                                Access revoked ({ent.revokeReason || 'Refunded'})
-                              </p>
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            {coverSrc ? (
+                              <img src={coverSrc} alt={ent.productTitle} className="h-14 w-11 shrink-0 rounded object-cover border border-[#0B132B]/10" />
+                            ) : (
+                              <div className="flex h-14 w-11 shrink-0 items-center justify-center rounded bg-[#071426] text-[10px] font-bold text-[#F9D978]">
+                                PDF
+                              </div>
                             )}
+                            <div className="min-w-0">
+                              <p className="font-editorial text-lg font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                                {ent.productTitle}
+                              </p>
+                              <p className="mt-0.5 text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                                Order <span className="font-mono">{ent.orderId}</span> · Purchased {String(ent.createdAt).slice(0, 10)} · {ent.fileSize || ent.fileFormat}
+                              </p>
+                              <p className="mt-0.5 text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                                v{ent.currentVersion || ent.version} · {ent.downloadsUsed}/{ent.downloadLimit} used · Expires {String(ent.expiresAt).slice(0, 10)}
+                              </p>
+                              {hasUpdate && (
+                                <p className="mt-1 inline-flex items-center gap-1 bg-emerald-600/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                  <Sparkles className="h-3 w-3" />
+                                  <span>Updated edition available (v{ent.currentVersion})</span>
+                                </p>
+                              )}
+                              {ent.revoked && (
+                                <p className="mt-1 text-xs font-medium text-rose-600">
+                                  Access revoked ({ent.revokeReason || 'Refunded'})
+                                </p>
+                              )}
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            disabled={ent.revoked || exhausted}
-                            onClick={() => requestSecureDownload(ent)}
-                            className="flex min-h-[40px] items-center justify-center gap-1.5 bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:bg-slate-200 disabled:text-slate-500 dark:bg-[#D4AF37] dark:text-[#0B132B] dark:disabled:bg-slate-800 whitespace-nowrap shrink-0"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                            <span>{ent.revoked ? 'Revoked' : exhausted ? 'Limit Reached' : 'Download PDF'}</span>
-                          </button>
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {myOrders.some((o) => o.id === ent.orderId) && (
+                              <button
+                                type="button"
+                                onClick={() => printInvoice(ent.orderId)}
+                                className="inline-flex min-h-[40px] items-center gap-1 border border-[#0B132B]/20 px-3 py-2 text-xs font-semibold hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                                <span>Invoice</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={ent.revoked || exhausted}
+                              onClick={() => requestSecureDownload(ent)}
+                              className="flex min-h-[40px] items-center justify-center gap-1.5 bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:bg-slate-200 disabled:text-slate-500 dark:bg-[#D4AF37] dark:text-[#0B132B] dark:disabled:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>{ent.revoked ? 'Revoked' : exhausted ? 'Limit Reached' : 'Download PDF'}</span>
+                            </button>
+                          </div>
                         </div>
                       );
                     })}

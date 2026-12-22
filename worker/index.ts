@@ -865,6 +865,70 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return json({ ok: true, items: res.ok && res.data ? res.data : [] });
   }
 
+  // Phase 3 – Public & Staff Digital Product, Category, Verification & Streaming R2 Endpoints
+  if (path === '/api/products' && method === 'GET') {
+    if (!isSupabaseConfigured(env)) return json({ ok: true, products: [] });
+    const res = await supabaseRest<unknown[]>(env, 'products?status=eq.published&deleted_at=is.null&order=updated_at.desc');
+    return json({ ok: true, products: res.ok && res.data ? res.data : [] }, 200, {
+      'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
+    });
+  }
+
+  if (path === '/api/categories' && method === 'GET') {
+    if (!isSupabaseConfigured(env)) return json({ ok: true, categories: [] });
+    const res = await supabaseRest<unknown[]>(env, 'categories?status=eq.active&deleted_at=is.null&order=sort_order.asc');
+    return json({ ok: true, categories: res.ok && res.data ? res.data : [] }, 200, {
+      'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
+    });
+  }
+
+  if (path === '/api/admin/products' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, products: [], requireVerificationBeforePublish: true });
+    const res = await supabaseRest<unknown[]>(env, 'products?order=updated_at.desc');
+    return json({ ok: true, products: res.ok && res.data ? res.data : [], requireVerificationBeforePublish: true });
+  }
+
+  if (path === '/api/admin/product-verifications' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, items: [], requireVerificationBeforePublish: true });
+    const res = await supabaseRest<unknown[]>(env, 'product_verifications?order=updated_at.desc');
+    return json({ ok: true, items: res.ok && res.data ? res.data : [], requireVerificationBeforePublish: true });
+  }
+
+  if (path === '/api/admin/downloads/logs' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, logs: [], alerts: [] });
+    const res = await supabaseRest<unknown[]>(env, 'download_logs?order=downloaded_at.desc&limit=200');
+    return json({ ok: true, logs: res.ok && res.data ? res.data : [], alerts: [] });
+  }
+
+  // Stream private R2 object directly without buffering whole PDF in Worker memory
+  if (path === '/api/r2/stream' && method === 'GET') {
+    if (!env.PDF_BUCKET) {
+      return json({ ok: false, error: 'R2 binding PDF_BUCKET is not configured.' }, 503);
+    }
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Authorization required.' }, 403);
+    }
+    const key = url.searchParams.get('key') || '';
+    if (!key || key.includes('..') || (!key.startsWith('paid/') && !key.startsWith('samples/'))) {
+      return json({ ok: false, error: 'Invalid object key.' }, 400);
+    }
+    const obj = await env.PDF_BUCKET.get(key);
+    if (!obj || !obj.body) return json({ ok: false, error: 'File not found.' }, 404);
+    const headers = new Headers();
+    headers.set('Content-Type', 'application/pdf');
+    headers.set('Content-Disposition', `attachment; filename="${sanitizePdfFileName(key.split('/').pop() || 'edition.pdf')}"`);
+    headers.set('Cache-Control', 'private, no-store, max-age=0');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    return new Response(obj.body, { status: 200, headers });
+  }
+
   // Secure Direct Upload URL for Admins (large PDFs bypass Worker memory limits)
   if (path === '/api/storage/upload-url' && method === 'POST') {
     const user = await verifySupabaseUser(request, env);
