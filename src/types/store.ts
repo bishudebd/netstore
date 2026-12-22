@@ -342,7 +342,7 @@ export type AppRoute =
   | { page: 'login' }
   | { page: 'register' }
   | { page: 'forgot-password' }
-  | { page: 'dashboard'; tab?: 'overview' | 'exams' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support' }
+  | { page: 'dashboard'; tab?: 'overview' | 'exams' | 'orders' | 'downloads' | 'memberships' | 'notifications' | 'wishlist' | 'profile' | 'support' }
   | { page: 'verify-order' }
   | { page: 'help' }
   | { page: 'contact' }

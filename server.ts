@@ -15,6 +15,7 @@ import { renderGoneHtml, renderSsrHtml } from './src/shared/ssrRenderer.ts';
 import { registerPhase3BinaryRoutes, registerPhase3Routes } from './src/server/productRoutes.ts';
 import { registerPhase4Routes } from './src/server/examRoutes.ts';
 import { registerPhase5RawWebhookRoute, registerPhase5Routes } from './src/server/commerceRoutes.ts';
+import { registerPhase6BinaryRoutes, registerPhase6Routes } from './src/server/customerRoutes.ts';
 import {
   formatFileSize,
   hasPdfMagicBytes,
@@ -451,6 +452,14 @@ async function startServer() {
     verifyDownloadToken,
   });
 
+  // Phase 6 binary support ticket attachment upload route MUST come before express.json()
+  registerPhase6BinaryRoutes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
+  });
+
   // JSON parsing for standard API endpoints
   app.use(express.json({ limit: '1mb' }));
 
@@ -481,6 +490,14 @@ async function startServer() {
     maskEmail,
     storeMode: STORE_MODE,
     appUrl: APP_URL,
+  });
+
+  // Phase 6 Advanced Customer & Student CRM, Auth, Memberships, Support, Notifications & Privacy routes
+  registerPhase6Routes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
   });
 
   // ---------------------------------------------------------------------------

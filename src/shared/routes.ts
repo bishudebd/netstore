@@ -3,7 +3,7 @@ import { SEO_CATEGORIES, SEO_POLICIES, SEO_PRODUCTS } from './seoCatalog.ts';
 import { INITIAL_MOCK_TESTS } from '../data/mockTests.ts';
 
 export type PolicyType = 'privacy' | 'terms' | 'refund' | 'delivery' | 'copyright' | 'cookie' | 'grievance';
-export type DashboardTab = 'overview' | 'exams' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
+export type DashboardTab = 'overview' | 'exams' | 'orders' | 'downloads' | 'memberships' | 'notifications' | 'wishlist' | 'profile' | 'support';
 
 export const POLICY_PATH_MAP: Record<PolicyType, string> = {
   privacy: '/privacy-policy',
@@ -25,7 +25,7 @@ const POLICY_SLUG_TO_TYPE: Record<string, PolicyType> = {
   'grievance-policy': 'grievance',
 };
 
-const DASHBOARD_TABS: DashboardTab[] = ['overview', 'exams', 'orders', 'downloads', 'wishlist', 'profile', 'support'];
+const DASHBOARD_TABS: DashboardTab[] = ['overview', 'exams', 'orders', 'downloads', 'memberships', 'notifications', 'wishlist', 'profile', 'support'];
 
 /**
  * Permanent 301 redirect mappings for changed or legacy product slugs.

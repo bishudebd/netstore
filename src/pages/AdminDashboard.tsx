@@ -64,7 +64,9 @@ import { AdminMediaLibrary } from '../components/AdminMediaLibrary';
 import { AdminProductsManager } from '../components/AdminProductsManager';
 import { AdminCategoriesManager } from '../components/AdminCategoriesManager';
 import { AdminProductVerificationPanel } from '../components/AdminProductVerificationPanel';
-import { AdminPhase2Placeholder } from '../components/AdminPhase2Placeholder';
+import { AdminCustomersPanel } from '../components/AdminCustomersPanel';
+import { AdminSupportPanel } from '../components/AdminSupportPanel';
+import { AdminNotificationsPanel } from '../components/AdminNotificationsPanel';
 import { fetchSecurityLogs, fetchVerifications } from '../lib/adminApi';
 import type { SecurityEventLog } from '../shared/siteBuilder';
 import {
@@ -1065,86 +1067,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {/* ORDERS (Unified Phase 5 Panel) */}
           {section === 'orders' && <AdminPaymentsPanel initialTab="orders" />}
 
-          {/* CUSTOMERS */}
-          {section === 'customers' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                  Aggregated from active order records ({customers.length} unique reader{customers.length === 1 ? '' : 's'}). {isDemo ? 'Showing sample data in Demo Mode.' : ''}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const esc = (v: string | number) => {
-                      const s = String(v).replace(/"/g, '""');
-                      return /^[=+\-@]/.test(s) ? `"'${s}"` : `"${s}"`;
-                    };
-                    const lines = [
-                      'Name,Email,State,Captured Orders,Total Orders,Total Spent INR,Last Order',
-                      ...customers.map((c) =>
-                        [
-                          esc(c.name),
-                          esc(c.email),
-                          esc(c.state),
-                          esc(c.captured),
-                          esc(c.orders),
-                          esc((c.spentPaise / 100).toFixed(2)),
-                          esc(c.lastOrder),
-                        ].join(',')
-                      ),
-                    ];
-                    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `netdigital-customers-${new Date().toISOString().slice(0, 10)}.csv`;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    URL.revokeObjectURL(url);
-                    notify('Exported customer directory CSV.', 'success');
-                  }}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#0B132B]/20 bg-white px-3 py-1.5 text-xs font-semibold hover:border-[#D4AF37] dark:border-white/20 dark:bg-[#0E1833] cursor-pointer"
-                >
-                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Export CSV</span>
-                </button>
-              </div>
-              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
-                <table className="w-full min-w-[680px] text-left text-sm">
-                  <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">Reader</th>
-                      <th className="px-4 py-3 font-medium">State</th>
-                      <th className="px-4 py-3 text-right font-medium">Orders</th>
-                      <th className="px-4 py-3 text-right font-medium">Total Spent</th>
-                      <th className="px-4 py-3 text-right font-medium">Last Order</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-                    {customers.map((c) => (
-                      <tr key={c.email}>
-                        <td className="px-4 py-3">
-                          <p className="font-medium text-[#0B132B] dark:text-[#FAF9F6]">{c.name}</p>
-                          <p className="text-xs text-[#64748B]">{c.email}</p>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-[#64748B]">{c.state}</td>
-                        <td className="px-4 py-3 text-right text-xs tabular-nums">
-                          {c.captured} captured / {c.orders} total
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                          {formatINR(c.spentPaise)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono text-xs text-[#64748B]">
-                          {c.lastOrder}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+          {/* CUSTOMERS (Phase 6 CRM Panel) */}
+          {section === 'customers' && <AdminCustomersPanel />}
 
           {/* PDF FILES & DOWNLOADS */}
           {section === 'downloads' && (
@@ -1381,24 +1305,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             </div>
           )}
 
-          {/* SUPPORT TICKETS */}
-          {section === 'support' && (
-            <div className="space-y-4">
-              {tickets.map((t) => (
-                <div key={t.id} className="border border-[#0B132B]/10 bg-white p-5 space-y-2 dark:border-white/10 dark:bg-[#0E1833]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">{t.id} — {t.subject}</h3>
-                    <div className="flex gap-3">
-                      <button type="button" onClick={() => updateTicketStatus(t.id, 'resolved')} className="text-xs font-semibold text-[#059669]">Resolve</button>
-                      <button type="button" onClick={() => updateTicketStatus(t.id, 'escalated')} className="text-xs font-semibold text-[#8C6D14] dark:text-[#D4AF37]">Escalate</button>
-                    </div>
-                  </div>
-                  <p className="text-xs text-[#64748B]">{t.userEmail} · {t.category.replace('_', ' ')} · Status: {t.status}</p>
-                  <p className="text-sm text-[#64748B] dark:text-[#B0BBD0]">{t.message}</p>
-                </div>
-              ))}
-            </div>
-          )}
+          {/* SUPPORT TICKETS (Phase 6 Support Centre) */}
+          {section === 'support' && <AdminSupportPanel />}
 
           {/* DYNAMIC SUPER ADMIN & PHASE 1 MODULES */}
           {section === 'website-builder' && <AdminSiteBuilder />}
@@ -1421,20 +1329,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {section === 'pages' && <AdminPagesManager />}
           {section === 'menus' && <AdminMenusManager />}
           {section === 'media' && <AdminMediaLibrary />}
-          {section === 'notifications' && (
-            <AdminPhase2Placeholder
-              moduleName="Notifications Centre"
-              description="Unified broadcast inbox, order alerts, low-quota notices, and scheduled announcement dispatch across admin staff and learners."
-              plannedFeatures={[
-                'In-app admin alert bell with read/unread tracking',
-                'Customer study updates and new edition announcements',
-                'Webhook failure & verification queue instant alerts',
-                'Channel preferences (in-app, email via Resend)',
-              ]}
-              tableReady="Reuses the existing public.notifications table created in earlier migrations."
-              relatedAction={{ label: 'Open Email System', onClick: () => selectSection('emails') }}
-            />
-          )}
+          {section === 'notifications' && <AdminNotificationsPanel />}
 
           {/* SEO MANAGER */}
           {section === 'seo' && <AdminSeoManager />}

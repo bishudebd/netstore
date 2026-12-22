@@ -632,6 +632,27 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     });
   }
 
+  // Staff-gated Customers CRM listing (Supabase parity — paginated)
+  if (path === '/api/admin/customers' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: true, customers: [], total: 0, page: 1, pageSize: 25 });
+    }
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') || 25)));
+    const offset = (page - 1) * pageSize;
+    const status = url.searchParams.get('status') || 'all';
+    const filter = status !== 'all' ? `&account_status=eq.${encodeURIComponent(status)}` : '';
+    const rowsRes = await supabaseRest<Record<string, unknown>[]>(
+      env,
+      `customer_profiles?select=id,full_name,email,mobile_number,email_verified,mobile_verified,account_status,preferred_language,target_exam,last_login_at,created_at${filter}&order=created_at.desc&limit=${pageSize}&offset=${offset}`
+    );
+    return json({ ok: true, customers: rowsRes.data || [], total: (rowsRes.data || []).length, page, pageSize });
+  }
+
   // Admin PDF source list & external HTTPS URL attachment (Supabase digital_files)
   if (path === '/api/admin/products/pdfs' && method === 'GET') {
     const user = await verifySupabaseUser(request, env);
@@ -1361,8 +1382,19 @@ async function runScheduledTasks(cronExpr: string, env: Env): Promise<Record<str
     );
     summary.pendingEmailsChecked = queued.data?.length || 0;
 
-    // Due scheduled mock tests / daily quizzes (Asia/Kolkata UTC-converted schedule)
+    // Idempotent membership expiry sweep (permanent purchased products untouched)
     const nowIso = new Date().toISOString();
+    const expiredRes = await supabaseRest(
+      env,
+      `memberships?status=in.(active,trial)&expires_at=lte.${encodeURIComponent(nowIso)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'expired', updated_at: nowIso }),
+      }
+    );
+    summary.membershipExpiryChecked = expiredRes.ok;
+
+    // Due scheduled mock tests / daily quizzes (Asia/Kolkata UTC-converted schedule)
     const dueJobs = await supabaseRest<Array<{ id: string; mock_test_id: string | null; title: string }>>(
       env,
       `scheduled_publications?status=eq.pending&scheduled_for_utc=lte.${encodeURIComponent(nowIso)}&select=id,mock_test_id,title&limit=10`

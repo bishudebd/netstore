@@ -11,19 +11,45 @@ import {
   MailWarning,
   Sparkles,
   GraduationCap,
+  Crown,
+  Bell,
+  CheckCircle2,
+  ShieldAlert,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../data/catalog';
 import { ProductCard } from '../components/ProductCard';
 import { AppLink } from '../components/AppLink';
 import { StudentExamDashboardPanel } from '../components/StudentExamDashboardPanel';
+import {
+  StudentMembershipsPanel,
+  StudentNotificationsPanel,
+  StudentPrivacyCard,
+  StudentRecommendationsCard,
+  StudentSavedQuestionsCard,
+  StudentSupportPanel,
+} from '../components/StudentCrmPanels';
 import { fetchCustomerLibrary } from '../lib/productApi';
 import { fetchMyOrders, recoverGuestOrder } from '../lib/commerceApi';
+import {
+  fetchStudentSummary,
+  updateCustomerCrmProfile,
+  type StudentDashboardSummary,
+} from '../lib/customerApi';
 import type { DownloadAuditRecord, ManagedEntitlement } from '../shared/productCatalog';
 import type { CommerceOrder, InvoiceRecord } from '../shared/commerce';
 import { InvoiceModal } from '../components/InvoiceModal';
 
-type Tab = 'overview' | 'exams' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
+type Tab =
+  | 'overview'
+  | 'exams'
+  | 'memberships'
+  | 'notifications'
+  | 'orders'
+  | 'downloads'
+  | 'wishlist'
+  | 'profile'
+  | 'support';
 
 export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab = 'overview' }) => {
   const {
@@ -39,7 +65,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
     requestSecureDownload,
     updateCustomerProfile,
     resendVerificationEmail,
-    deleteAccount,
+    notify,
   } = useStore();
 
   const activeTab: Tab = initialTab;
@@ -47,6 +73,9 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
   const [displayName, setDisplayName] = useState(session?.displayName || '');
   const [phone, setPhone] = useState(session?.phone || '');
   const [stateName, setStateName] = useState(session?.state || 'Tripura');
+  const [targetExam, setTargetExam] = useState('');
+  const [preferredLanguage, setPreferredLanguage] = useState('English');
+  const [summary, setSummary] = useState<StudentDashboardSummary | null>(null);
   const [serverEnts, setServerEnts] = useState<ManagedEntitlement[] | null>(null);
   const [serverLogs, setServerLogs] = useState<DownloadAuditRecord[] | null>(null);
   const [serverOrders, setServerOrders] = useState<CommerceOrder[]>([]);
@@ -69,6 +98,17 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
       if (!active || !res.ok) return;
       setServerOrders(res.orders);
       setServerInvoices(res.invoices);
+    });
+    void fetchStudentSummary(uid, session.email).then((res) => {
+      if (!active || !res.ok) return;
+      setSummary(res);
+      if (res.profile) {
+        if (res.profile.fullName) setDisplayName(res.profile.fullName);
+        if (res.profile.mobileNumber) setPhone(res.profile.mobileNumber);
+        if (res.profile.stateName) setStateName(res.profile.stateName);
+        setTargetExam(res.profile.targetExam || '');
+        setPreferredLanguage(res.profile.preferredLanguage || 'English');
+      }
     });
     return () => {
       active = false;
@@ -141,12 +181,29 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
   const navTabs: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Library Overview', icon: LayoutDashboard },
     { id: 'exams', label: 'Exams & Tests', icon: GraduationCap },
+    { id: 'memberships', label: 'Memberships', icon: Crown },
+    { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'downloads', label: 'My Downloads', icon: Download },
     { id: 'orders', label: 'Orders & Invoices', icon: Package },
     { id: 'wishlist', label: 'Saved Wishlist', icon: Heart },
     { id: 'profile', label: 'Profile Settings', icon: User },
     { id: 'support', label: 'Support', icon: LifeBuoy },
   ];
+
+  const effectiveUid = session.isDemoSession ? 'demo-customer-01' : session.uid;
+
+  const handleRecNavigate = (url: string) => {
+    if (url.startsWith('/dashboard/')) {
+      const sub = url.replace('/dashboard/', '') as Tab;
+      setActiveTab(sub);
+    } else if (url.startsWith('/mock-test/')) {
+      navigate({ page: 'mock-test', slug: url.replace('/mock-test/', '') });
+    } else if (url.startsWith('/product/')) {
+      navigate({ page: 'product', slug: url.replace('/product/', '') });
+    } else {
+      navigate({ page: 'products' });
+    }
+  };
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
@@ -226,23 +283,108 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                   Access your purchased editions, short-lived watermarked downloads, invoices, and support history.
                 </p>
               </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                 {[
                   { label: 'Captured Purchases', value: myOrders.filter((o) => o.paymentStatus === 'captured').length },
                   { label: 'Active Downloads', value: myEnts.filter((e) => !e.revoked && e.downloadsUsed < e.downloadLimit).length },
-                  { label: 'Saved in Wishlist', value: myWishlist.length },
+                  { label: 'Completed Tests', value: summary?.stats?.completedTestsCount ?? 0 },
+                  { label: 'Unread Alerts', value: summary?.stats?.unreadNotificationsCount ?? 0 },
                 ].map((stat) => (
                   <div
                     key={stat.label}
-                    className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]"
+                    className="border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]"
                   >
                     <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">{stat.label}</p>
-                    <p className="font-editorial mt-2 text-4xl font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">
+                    <p className="font-editorial mt-2 text-3xl font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">
                       {stat.value}
                     </p>
                   </div>
                 ))}
               </div>
+
+              {summary?.completion && (
+                <div className="border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                        Profile Completion: {summary.completion.percent}%
+                      </p>
+                      {summary.completion.missingFields.length > 0 ? (
+                        <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                          Missing: {summary.completion.missingFields.join(', ')}
+                        </p>
+                      ) : (
+                        <p className="mt-0.5 text-xs text-emerald-700 dark:text-emerald-400">
+                          Your learner profile is complete.
+                        </p>
+                      )}
+                    </div>
+                    {summary.activeMemberships && summary.activeMemberships.length > 0 && (
+                      <span className="inline-flex items-center gap-1.5 bg-[#D4AF37]/15 px-3 py-1 text-xs font-semibold text-[#8C6D14] dark:text-[#D4AF37]">
+                        <Crown className="h-3.5 w-3.5" />
+                        <span>{summary.activeMemberships[0].planName}</span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-3 h-1.5 w-full bg-[#0B132B]/10 dark:bg-white/10">
+                    <div
+                      className="h-full bg-[#D4AF37] transition-all"
+                      style={{ width: `${summary.completion.percent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {summary?.recommendations && summary.recommendations.length > 0 && (
+                <StudentRecommendationsCard
+                  recommendations={summary.recommendations}
+                  onNavigatePath={handleRecNavigate}
+                />
+              )}
+
+              {summary?.subjectPerformance && summary.subjectPerformance.length > 0 && (
+                <div className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]">
+                  <h2 className="font-editorial text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                    Subject Performance
+                  </h2>
+                  <div className="mt-4 space-y-3">
+                    {summary.subjectPerformance.slice(0, 5).map((sp) => (
+                      <div key={sp.subject} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-[#0B132B] dark:text-[#FAF9F6]">{sp.subject}</span>
+                          <span className="tabular-nums text-[#64748B]">
+                            {sp.accuracyPercent}% ({sp.correct}/{sp.attempted} correct)
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-[#0B132B]/10 dark:bg-white/10">
+                          <div
+                            className={`h-full ${sp.accuracyPercent < 50 ? 'bg-amber-600' : 'bg-emerald-600'}`}
+                            style={{ width: `${sp.accuracyPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {summary?.upcomingExams && summary.upcomingExams.length > 0 && (
+                <div className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]">
+                  <h2 className="font-editorial text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                    Upcoming Scheduled Mock Tests
+                  </h2>
+                  <ul className="mt-3 divide-y divide-[#0B132B]/10 text-sm dark:divide-white/10">
+                    {summary.upcomingExams.map((ex) => (
+                      <li key={ex.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                        <span className="font-medium text-[#0B132B] dark:text-[#FAF9F6]">{ex.title}</span>
+                        <span className="font-mono text-xs text-[#64748B]">
+                          {ex.scheduleStart ? ex.scheduleStart.slice(0, 16).replace('T', ' ') : 'Available soon'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {myEnts.length > 0 && (
                 <div className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]">
                   <div className="flex items-center justify-between gap-4">
@@ -402,8 +544,6 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                   <p className={`text-xs ${recMsg.ok ? 'text-emerald-600' : 'text-rose-600'}`}>{recMsg.text}</p>
                 )}
               </form>
-
-              {activeInvoice && <InvoiceModal invoice={activeInvoice} onClose={() => setActiveInvoice(null)} />}
             </div>
           )}
 
@@ -523,19 +663,45 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
 
           {activeTab === 'profile' && (
             <div className="border border-[#0B132B]/10 bg-white p-7 space-y-6 dark:border-white/10 dark:bg-[#0E1833]">
-              <h2 className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-                Profile Settings
-              </h2>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                    Profile Settings
+                  </h2>
+                  <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    Email verification and mobile OTP verification are tracked separately.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 ${session.emailVerified ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'}`}>
+                    {session.emailVerified ? <CheckCircle2 className="h-3 w-3" /> : <ShieldAlert className="h-3 w-3" />}
+                    <span>Email: {session.emailVerified ? 'Verified' : 'Unverified'}</span>
+                  </span>
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 ${summary?.profile?.mobileVerified ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
+                    <span>Mobile: {summary?.profile?.mobileVerified ? 'Verified' : 'Unverified (SMS OTP not configured)'}</span>
+                  </span>
+                </div>
+              </div>
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   updateCustomerProfile({ displayName, phone, state: stateName });
+                  const crmRes = await updateCustomerCrmProfile(effectiveUid, session.email, {
+                    fullName: displayName,
+                    mobileNumber: phone,
+                    stateName,
+                    targetExam,
+                    preferredLanguage,
+                  });
+                  if (crmRes.ok) {
+                    notify('Learner profile and study preferences saved.', 'success');
+                  }
                 }}
                 className="grid grid-cols-1 gap-4 sm:grid-cols-2"
               >
                 <div className="sm:col-span-2">
                   <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                    Display Name
+                    Full Name
                   </label>
                   <input
                     type="text"
@@ -546,7 +712,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                    Phone
+                    Mobile Number (optional)
                   </label>
                   <input
                     type="tel"
@@ -566,6 +732,33 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                     className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
                   />
                 </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
+                    Target Examination
+                  </label>
+                  <input
+                    type="text"
+                    value={targetExam}
+                    onChange={(e) => setTargetExam(e.target.value)}
+                    placeholder="e.g., TPSC TCS, Tripura TET, SSC CGL"
+                    className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
+                    Preferred Language
+                  </label>
+                  <select
+                    value={preferredLanguage}
+                    onChange={(e) => setPreferredLanguage(e.target.value)}
+                    className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
+                  >
+                    <option value="English">English</option>
+                    <option value="Bengali">Bengali</option>
+                    <option value="Kokborok">Kokborok</option>
+                    <option value="Hindi">Hindi</option>
+                  </select>
+                </div>
                 <div className="sm:col-span-2 pt-1">
                   <button
                     type="submit"
@@ -576,57 +769,31 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                 </div>
               </form>
 
-              <div className="border-t border-[#0B132B]/10 pt-5 dark:border-white/10">
-                <h3 className="text-sm font-semibold text-rose-700 dark:text-rose-400">Account Deletion</h3>
-                <p className="mt-1 text-xs text-[#64748B]">Removes your active profile and sign-in session.</p>
-                <button
-                  type="button"
-                  onClick={deleteAccount}
-                  className="mt-3 border border-rose-300 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/50"
-                >
-                  Delete Account
-                </button>
-              </div>
+              <StudentPrivacyCard userId={effectiveUid} userEmail={session.email} />
             </div>
+          )}
+
+          {activeTab === 'memberships' && (
+            <StudentMembershipsPanel userId={effectiveUid} userEmail={session.email} />
+          )}
+
+          {activeTab === 'notifications' && (
+            <StudentNotificationsPanel userId={effectiveUid} userEmail={session.email} />
           )}
 
           {activeTab === 'support' && (
-            <div className="border border-[#0B132B]/10 bg-white p-6 space-y-5 dark:border-white/10 dark:bg-[#0E1833]">
-              <div className="flex items-center justify-between">
-                <h2 className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-                  Reader Support
-                </h2>
-                <AppLink
-                  to={{ page: 'help' }}
-                  className="bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]"
-                >
-                  New Ticket
-                </AppLink>
-              </div>
-              {myTickets.length === 0 ? (
-                <p className="text-sm text-[#64748B]">No support requests submitted yet.</p>
-              ) : (
-                <ul className="divide-y divide-[#0B132B]/10 text-sm dark:divide-white/10">
-                  {myTickets.map((t) => (
-                    <li key={t.id} className="py-4 space-y-1">
-                      <p className="font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{t.id} — {t.subject}</p>
-                      <p className="text-xs text-[#64748B] capitalize">{t.category.replace('_', ' ')} · {t.status}</p>
-                      <p className="text-xs text-[#64748B] dark:text-[#B0BBD0]">{t.message}</p>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <StudentSupportPanel userId={effectiveUid} userEmail={session.email} />
           )}
 
           {activeTab === 'exams' && (
-            <StudentExamDashboardPanel
-              userId={session.isDemoSession ? 'demo-customer-01' : session.uid}
-              userEmail={session.email}
-            />
+            <div className="space-y-6">
+              <StudentExamDashboardPanel userId={effectiveUid} userEmail={session.email} />
+              <StudentSavedQuestionsCard userId={effectiveUid} userEmail={session.email} />
+            </div>
           )}
         </main>
       </div>
+      {activeInvoice && <InvoiceModal invoice={activeInvoice} onClose={() => setActiveInvoice(null)} />}
     </div>
   );
 };

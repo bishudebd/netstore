@@ -13,6 +13,7 @@ export const LoginPage: React.FC = () => {
   } = useStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -85,6 +86,15 @@ export const LoginPage: React.FC = () => {
               className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
             />
           </div>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-[#64748B] dark:text-[#B0BBD0]">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[#0B132B] dark:accent-[#D4AF37]"
+            />
+            <span>Remember me on this device</span>
+          </label>
           <button
             type="submit"
             disabled={submitting}
@@ -135,13 +145,14 @@ export const RegisterPage: React.FC = () => {
   const { registerWithEmail, loginWithGoogle, notify } = useStore();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [mobileNumber, setMobileNumber] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (password.length < 6) {
-      notify('Password must be at least 6 characters.', 'error');
+    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      notify('Password must be at least 8 characters and include letters and numbers.', 'error');
       return;
     }
     setSubmitting(true);
@@ -197,15 +208,33 @@ export const RegisterPage: React.FC = () => {
             />
           </div>
           <div>
+            <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
+              Mobile number (optional)
+            </label>
+            <input
+              type="tel"
+              value={mobileNumber}
+              onChange={(e) => setMobileNumber(e.target.value)}
+              placeholder="+91 ..."
+              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
+            />
+            <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+              SMS OTP verification is not required and stays unverified until configured.
+            </p>
+          </div>
+          <div>
             <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">Password</label>
             <input
               type="password"
               required
-              minLength={6}
+              minLength={8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
             />
+            <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+              Minimum 8 characters with both letters and numbers.
+            </p>
           </div>
           <button
             type="submit"
