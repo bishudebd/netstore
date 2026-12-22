@@ -11,3 +11,4 @@ coverage/
 !.dev.vars.example
 .wrangler/
 .mf/
+private_uploads/

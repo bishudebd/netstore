@@ -26,11 +26,26 @@ import {
   Moon,
   Sun,
   Globe,
+  Link2,
+  Upload,
+  CheckCircle2,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { AppLink } from '../components/AppLink';
 import { AdminSeoManager } from '../components/AdminSeoManager';
+import {
+  AdminPdfSourceModal,
+  fetchAllAdminPdfs,
+  saveAdminPdfUrl,
+  uploadAdminPdfFile,
+} from '../components/AdminPdfSourcePanel';
 import { REVENUE_CHART_DATA, formatINR } from '../data/catalog';
+import {
+  formatFileSize,
+  MAX_PDF_UPLOAD_BYTES,
+  validateExternalPdfUrl,
+  type ProductPdfSummary,
+} from '../shared/pdfSource';
 import type { ProductStatus, UserRole } from '../types/store';
 
 const AdminCharts = lazy(() => import('../components/AdminCharts'));
@@ -85,6 +100,7 @@ const ALL_SECTIONS: AdminSection[] = [
 export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialSection = 'overview' }) => {
   const {
     session,
+    firebaseUser,
     enterDemoAdminSession,
     loginWithGoogle,
     navigate,
@@ -106,6 +122,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     integrationStatus,
     addProduct,
     updateProductStatus,
+    updateProductFileMeta,
     addCategory,
     toggleCategoryStatus,
     addCoupon,
@@ -145,6 +162,14 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
   const [newCategoryId, setNewCategoryId] = useState('cat-tripura-gk');
   const [newPriceRupees, setNewPriceRupees] = useState('99');
   const [newPages, setNewPages] = useState('100');
+  const [newPdfMode, setNewPdfMode] = useState<'none' | 'url' | 'upload'>('none');
+  const [newPdfUrl, setNewPdfUrl] = useState('');
+  const [newPdfFile, setNewPdfFile] = useState<File | null>(null);
+  const [creatingProduct, setCreatingProduct] = useState(false);
+
+  // Server-backed PDF source registry (private URLs never stored in public product catalog)
+  const [pdfSources, setPdfSources] = useState<Record<string, ProductPdfSummary>>({});
+  const [pdfModalProduct, setPdfModalProduct] = useState<{ id: string; title: string } | null>(null);
 
   // Category form
   const [catName, setCatName] = useState('');
@@ -201,6 +226,43 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
 
   // RBAC guard
   const hasAdminAccess = Boolean(session && STAFF_ROLES.includes(session.role));
+
+  useEffect(() => {
+    if (!hasAdminAccess) return;
+    let active = true;
+    fetchAllAdminPdfs(firebaseUser)
+      .then((map) => {
+        if (active) setPdfSources(map);
+      })
+      .catch(() => {
+        // Keep current UI state on transient preview error
+      });
+    return () => {
+      active = false;
+    };
+  }, [hasAdminAccess, firebaseUser]);
+
+  const handlePdfSourceSaved = (productId: string, pdf: ProductPdfSummary | null) => {
+    setPdfSources((prev) => {
+      const next = { ...prev };
+      if (pdf) next[productId] = pdf;
+      else delete next[productId];
+      return next;
+    });
+    if (pdf) {
+      updateProductFileMeta(productId, {
+        fileSize: pdf.sizeLabel,
+        pdfSourceType: pdf.sourceType,
+        pdfFileName: pdf.fileName,
+        hasPdfAttached: true,
+      });
+    } else {
+      updateProductFileMeta(productId, {
+        fileSize: 'Pending Upload',
+        hasPdfAttached: false,
+      });
+    }
+  };
 
   if (!hasAdminAccess) {
     return (
@@ -518,115 +580,270 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {section === 'products' && (
             <div className="space-y-6">
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!newTitle.trim()) return;
-                  const paise = Math.max(0, Math.round(Number(newPriceRupees) * 100));
-                  const slug = newTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-                  addProduct({
-                    id: `prod-${Date.now()}`,
-                    title: newTitle.trim(),
-                    slug,
-                    categoryId: newCategoryId,
-                    shortDescription: 'Draft edition created in admin console. Complete editorial review before publishing.',
-                    fullDescription: 'Draft product awaiting verification and private PDF upload.',
-                    regularPricePaise: paise,
-                    discountedPricePaise: paise,
-                    coverImage: '',
-                    coverTheme: 'navy',
-                    fileFormat: 'PDF (A4)',
-                    fileSize: 'Pending Upload',
-                    pages: Number(newPages) || 60,
-                    language: 'English',
-                    author: 'NEToday Editorial Team',
-                    version: '0.1-draft',
-                    lastUpdated: new Date().toISOString().slice(0, 10),
-                    tags: ['Draft'],
-                    seoTitle: `${newTitle.trim()} – NEToday Digital Store`,
-                    metaDescription: 'Draft digital study resource.',
-                    downloadLimit: 5,
-                    accessDurationDays: 365,
-                    featured: false,
-                    bestseller: false,
-                    isBundle: false,
-                    isFree: paise === 0,
-                    status: 'draft',
-                    tableOfContents: ['01. Draft Overview'],
-                    samplePreviewNote: 'Draft product — not visible to customers until published.',
-                  });
-                  setNewTitle('');
+                  if (!newTitle.trim() || creatingProduct) return;
+
+                  if (newPdfMode === 'url') {
+                    const check = validateExternalPdfUrl(newPdfUrl);
+                    if (!check.ok) {
+                      notify(check.error || 'Enter a valid https:// PDF URL link.', 'error');
+                      return;
+                    }
+                  } else if (newPdfMode === 'upload') {
+                    if (!newPdfFile) {
+                      notify('Please choose a PDF file to upload.', 'error');
+                      return;
+                    }
+                    if (newPdfFile.size > MAX_PDF_UPLOAD_BYTES) {
+                      notify('PDF file must be 25 MB or smaller.', 'error');
+                      return;
+                    }
+                  }
+
+                  setCreatingProduct(true);
+                  try {
+                    const productId = `prod-${Date.now()}`;
+                    const paise = Math.max(0, Math.round(Number(newPriceRupees) * 100));
+                    const slug = newTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+                    let attached: ProductPdfSummary | null = null;
+                    if (newPdfMode === 'url') {
+                      const res = await saveAdminPdfUrl(firebaseUser, productId, newPdfUrl);
+                      if (!res.ok || !res.pdf) {
+                        notify(res.error || 'Could not attach PDF URL.', 'error');
+                        return;
+                      }
+                      attached = res.pdf;
+                    } else if (newPdfMode === 'upload' && newPdfFile) {
+                      const res = await uploadAdminPdfFile(firebaseUser, productId, newPdfFile);
+                      if (!res.ok || !res.pdf) {
+                        notify(res.error || 'Could not upload PDF file.', 'error');
+                        return;
+                      }
+                      attached = res.pdf;
+                    }
+
+                    addProduct({
+                      id: productId,
+                      title: newTitle.trim(),
+                      slug,
+                      categoryId: newCategoryId,
+                      shortDescription: 'Draft edition created in admin console. Complete editorial review before publishing.',
+                      fullDescription: attached
+                        ? 'Draft product with PDF source attached. Complete editorial review before publishing.'
+                        : 'Draft product awaiting verification and PDF link or file upload.',
+                      regularPricePaise: paise,
+                      discountedPricePaise: paise,
+                      coverImage: '',
+                      coverTheme: 'navy',
+                      fileFormat: 'PDF (A4)',
+                      fileSize: attached ? attached.sizeLabel : 'Pending Upload',
+                      pages: Number(newPages) || 60,
+                      language: 'English',
+                      author: 'NEToday Editorial Team',
+                      version: '0.1-draft',
+                      lastUpdated: new Date().toISOString().slice(0, 10),
+                      tags: ['Draft'],
+                      seoTitle: `${newTitle.trim()} – NEToday Digital Store`,
+                      metaDescription: 'Draft digital study resource.',
+                      downloadLimit: 5,
+                      accessDurationDays: 365,
+                      featured: false,
+                      bestseller: false,
+                      isBundle: false,
+                      isFree: paise === 0,
+                      status: 'draft',
+                      tableOfContents: ['01. Draft Overview'],
+                      samplePreviewNote: 'Draft product — not visible to customers until published.',
+                      pdfSourceType: attached?.sourceType,
+                      pdfFileName: attached?.fileName,
+                      hasPdfAttached: Boolean(attached),
+                    });
+                    if (attached) {
+                      setPdfSources((prev) => ({ ...prev, [productId]: attached as ProductPdfSummary }));
+                    }
+                    setNewTitle('');
+                    setNewPdfMode('none');
+                    setNewPdfUrl('');
+                    setNewPdfFile(null);
+                  } finally {
+                    setCreatingProduct(false);
+                  }
                 }}
-                className="grid grid-cols-1 gap-3 border border-[#0B132B]/10 bg-white p-5 sm:grid-cols-6 dark:border-white/10 dark:bg-[#0E1833]"
+                className="space-y-4 border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]"
               >
-                <input
-                  type="text"
-                  required
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="New edition title"
-                  className="sm:col-span-2 border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-                />
-                <select
-                  value={newCategoryId}
-                  onChange={(e) => setNewCategoryId(e.target.value)}
-                  className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-                >
-                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
-                <input
-                  type="number"
-                  min={0}
-                  value={newPriceRupees}
-                  onChange={(e) => setNewPriceRupees(e.target.value)}
-                  placeholder="INR"
-                  className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  value={newPages}
-                  onChange={(e) => setNewPages(e.target.value)}
-                  placeholder="Pages"
-                  className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
-                />
-                <button type="submit" className="bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]">
-                  Create Draft
-                </button>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
+                  <input
+                    type="text"
+                    required
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="New edition title"
+                    className="sm:col-span-2 min-h-[42px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                  <select
+                    value={newCategoryId}
+                    onChange={(e) => setNewCategoryId(e.target.value)}
+                    className="min-h-[42px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
+                  >
+                    {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newPriceRupees}
+                    onChange={(e) => setNewPriceRupees(e.target.value)}
+                    placeholder="INR"
+                    className="min-h-[42px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    value={newPages}
+                    onChange={(e) => setNewPages(e.target.value)}
+                    placeholder="Pages"
+                    className="min-h-[42px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={creatingProduct}
+                    className="min-h-[42px] bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:opacity-60 dark:bg-[#D4AF37] dark:text-[#0B132B]"
+                  >
+                    {creatingProduct ? 'Saving...' : 'Create Draft'}
+                  </button>
+                </div>
+
+                {/* PDF Source Option: External HTTPS Link or Direct PDF File Upload */}
+                <div className="border-t border-[#0B132B]/10 pt-3.5 space-y-3 dark:border-white/10">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-[#0B132B] dark:text-[#E6DFCE]">
+                      PDF Source:
+                    </span>
+                    {(
+                      [
+                        { id: 'none', label: 'Attach Later' },
+                        { id: 'upload', label: 'Upload PDF File', icon: Upload },
+                        { id: 'url', label: 'PDF URL Link', icon: Link2 },
+                      ] as const
+                    ).map((opt) => {
+                      const active = newPdfMode === opt.id;
+                      const OptIcon = 'icon' in opt ? opt.icon : null;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setNewPdfMode(opt.id)}
+                          className={`inline-flex min-h-[36px] items-center gap-1.5 border px-3 py-1.5 text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-[#0B132B] bg-[#0B132B] text-[#FAF9F6] dark:border-[#D4AF37] dark:bg-[#D4AF37] dark:text-[#0B132B]'
+                              : 'border-[#0B132B]/20 bg-[#FAF9F6] text-[#64748B] hover:border-[#D4AF37] hover:text-[#0B132B] dark:border-white/20 dark:bg-[#0B132B] dark:text-[#B0BBD0]'
+                          }`}
+                        >
+                          {OptIcon && <OptIcon className="h-3.5 w-3.5" />}
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {newPdfMode === 'url' && (
+                    <input
+                      type="url"
+                      required
+                      value={newPdfUrl}
+                      onChange={(e) => setNewPdfUrl(e.target.value)}
+                      placeholder="https://example.com/books/new-edition.pdf"
+                      className="min-h-[42px] w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
+                    />
+                  )}
+
+                  {newPdfMode === 'upload' && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 border border-dashed border-[#0B132B]/30 bg-[#FAF9F6] px-4 py-2 text-xs font-medium text-[#0B132B] hover:border-[#D4AF37] dark:border-white/30 dark:bg-[#0B132B] dark:text-[#FAF9F6]">
+                        <Upload className="h-3.5 w-3.5 text-[#8C6D14] dark:text-[#D4AF37]" />
+                        <span>{newPdfFile ? newPdfFile.name : 'Choose PDF file (max 25 MB)'}</span>
+                        <input
+                          type="file"
+                          accept="application/pdf,.pdf"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            if (f && f.size > MAX_PDF_UPLOAD_BYTES) {
+                              notify('PDF must be 25 MB or smaller.', 'error');
+                              return;
+                            }
+                            setNewPdfFile(f);
+                          }}
+                        />
+                      </label>
+                      {newPdfFile && (
+                        <span className="text-xs text-[#64748B] tabular-nums">
+                          {formatFileSize(newPdfFile.size)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </form>
 
               <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
-                <table className="w-full min-w-[680px] text-left text-sm">
+                <table className="w-full min-w-[780px] text-left text-sm">
                   <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
                     <tr>
                       <th className="px-4 py-3 font-medium">Edition</th>
                       <th className="px-4 py-3 font-medium">Format</th>
+                      <th className="px-4 py-3 font-medium">PDF Source</th>
                       <th className="px-4 py-3 text-right font-medium">Price</th>
                       <th className="px-4 py-3 font-medium">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-                    {products.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-3 font-medium">{p.title}</td>
-                        <td className="px-4 py-3 text-xs text-[#64748B]">{p.fileFormat} · v{p.version}</td>
-                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                          {formatINR(p.isFree ? 0 : p.discountedPricePaise)}
-                        </td>
-                        <td className="px-4 py-3">
-                          <select
-                            value={p.status}
-                            onChange={(e) => updateProductStatus(p.id, e.target.value as ProductStatus)}
-                            className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-1 text-xs capitalize dark:border-white/20 dark:bg-[#0B132B]"
-                          >
-                            <option value="draft">Draft</option>
-                            <option value="under_review">Under Review</option>
-                            <option value="approved">Approved</option>
-                            <option value="published">Published</option>
-                            <option value="archived">Archived</option>
-                          </select>
-                        </td>
-                      </tr>
-                    ))}
+                    {products.map((p) => {
+                      const pdf = pdfSources[p.id];
+                      return (
+                        <tr key={p.id}>
+                          <td className="px-4 py-3 font-medium">{p.title}</td>
+                          <td className="px-4 py-3 text-xs text-[#64748B]">{p.fileFormat} · v{p.version}</td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {pdf ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#059669] dark:text-emerald-400">
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                  <span>{pdf.sourceType === 'url' ? 'HTTPS Link' : `Uploaded (${pdf.sizeLabel})`}</span>
+                                </span>
+                              ) : (
+                                <span className="text-xs text-[#64748B]">Not attached</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setPdfModalProduct({ id: p.id, title: p.title })}
+                                className="inline-flex items-center gap-1 border border-[#0B132B]/20 px-2.5 py-1 text-[11px] font-semibold text-[#0B132B] hover:border-[#D4AF37] dark:border-white/20 dark:text-[#D4AF37]"
+                              >
+                                {pdf ? <Link2 className="h-3 w-3" /> : <Upload className="h-3 w-3" />}
+                                <span>{pdf ? 'Manage PDF' : 'Link / Upload'}</span>
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                            {formatINR(p.isFree ? 0 : p.discountedPricePaise)}
+                          </td>
+                          <td className="px-4 py-3">
+                            <select
+                              value={p.status}
+                              onChange={(e) => updateProductStatus(p.id, e.target.value as ProductStatus)}
+                              className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-1 text-xs capitalize dark:border-white/20 dark:bg-[#0B132B]"
+                            >
+                              <option value="draft">Draft</option>
+                              <option value="under_review">Under Review</option>
+                              <option value="approved">Approved</option>
+                              <option value="published">Published</option>
+                              <option value="archived">Archived</option>
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -944,6 +1161,60 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                 <span className="text-xs font-medium text-[#059669] dark:text-emerald-400">
                   Direct Signed Delivery
                 </span>
+              </div>
+
+              {/* Product PDF Files & External Links Manager */}
+              <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+                <div className="border-b border-[#0B132B]/10 px-4 py-3 dark:border-white/10">
+                  <h3 className="text-sm font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                    Product PDF Files &amp; URL Links
+                  </h3>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    Attach either a private uploaded PDF (up to 25 MB) or a secure HTTPS PDF link for each edition.
+                  </p>
+                </div>
+                <table className="w-full min-w-[680px] text-left text-sm">
+                  <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Product Edition</th>
+                      <th className="px-4 py-3 font-medium">Source Type</th>
+                      <th className="px-4 py-3 font-medium">File / Link</th>
+                      <th className="px-4 py-3 text-right font-medium">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {products.map((p) => {
+                      const pdf = pdfSources[p.id];
+                      return (
+                        <tr key={p.id}>
+                          <td className="px-4 py-3 font-medium">{p.title}</td>
+                          <td className="px-4 py-3 text-xs">
+                            {pdf ? (
+                              <span className="font-semibold text-[#059669] dark:text-emerald-400">
+                                {pdf.sourceType === 'url' ? 'HTTPS URL Link' : 'Uploaded PDF'}
+                              </span>
+                            ) : (
+                              <span className="text-[#64748B]">Default Preview</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs text-[#64748B] dark:text-[#B0BBD0]">
+                            {pdf ? `${pdf.displayLabel} · ${pdf.sizeLabel}` : 'No custom PDF attached'}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setPdfModalProduct({ id: p.id, title: p.title })}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 bg-[#0B132B] px-3 py-1.5 text-[11px] font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]"
+                            >
+                              {pdf ? <Link2 className="h-3.5 w-3.5" /> : <Upload className="h-3.5 w-3.5" />}
+                              <span>{pdf ? 'Manage / Replace' : 'Add URL or Upload'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
 
               <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
@@ -1373,6 +1644,19 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           )}
         </main>
       </div>
+
+      <AdminPdfSourceModal
+        open={Boolean(pdfModalProduct)}
+        productId={pdfModalProduct?.id || ''}
+        productTitle={pdfModalProduct?.title || ''}
+        currentPdf={pdfModalProduct ? pdfSources[pdfModalProduct.id] || null : null}
+        firebaseUser={firebaseUser}
+        onClose={() => setPdfModalProduct(null)}
+        onSaved={(pdf) => {
+          if (pdfModalProduct) handlePdfSourceSaved(pdfModalProduct.id, pdf);
+        }}
+        notify={notify}
+      />
     </div>
   );
 };

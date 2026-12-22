@@ -10,7 +10,18 @@ import { SERVER_CATALOG, calculateServerTotals } from './src/server/pricing.ts';
 import { generateBrandedA4Pdf } from './src/server/pdfEngine.ts';
 import { isPreviewHost, isRouteGone, parsePathToRoute, resolveRedirect } from './src/shared/routes.ts';
 import { generateRobotsTxt, generateSitemapXml } from './src/shared/seo.ts';
+import { SEO_CATEGORIES, SEO_PRODUCTS } from './src/shared/seoCatalog.ts';
 import { renderGoneHtml, renderSsrHtml } from './src/shared/ssrRenderer.ts';
+import {
+  formatFileSize,
+  hasPdfMagicBytes,
+  maskExternalPdfUrl,
+  MAX_PDF_UPLOAD_BYTES,
+  sanitizePdfFileName,
+  sanitizeProductId,
+  validateExternalPdfUrl,
+  type ProductPdfSummary,
+} from './src/shared/pdfSource.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const NODE_ENV = process.env.NODE_ENV || 'development';
@@ -60,6 +71,172 @@ const pendingServerOrders = new Map<
 const dynamicProductRedirects = new Map<string, string>();
 const dynamicCategoryRedirects = new Map<string, string>();
 const dynamicGonePaths = new Set<string>();
+
+// Private server-side PDF storage (never mounted statically under Express or Vite)
+const PRIVATE_UPLOAD_DIR = path.resolve(process.cwd(), 'private_uploads');
+const PDF_REGISTRY_FILE = path.join(PRIVATE_UPLOAD_DIR, 'pdf-registry.json');
+const ADMIN_EMAIL_ALLOWLIST = new Set(['bishudeb@netoday.in']);
+
+interface StoredPdfEntry extends ProductPdfSummary {
+  storagePath?: string; // basename relative to PRIVATE_UPLOAD_DIR
+}
+
+function ensurePrivateUploadDir(): void {
+  if (!fs.existsSync(PRIVATE_UPLOAD_DIR)) {
+    fs.mkdirSync(PRIVATE_UPLOAD_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+function resolveConfinedUploadPath(fileName: string): string | null {
+  const safeBase = path.basename(fileName);
+  if (!safeBase || safeBase === '.' || safeBase === '..') return null;
+  const resolved = path.resolve(PRIVATE_UPLOAD_DIR, safeBase);
+  if (!resolved.startsWith(PRIVATE_UPLOAD_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function loadPdfRegistry(): Map<string, StoredPdfEntry> {
+  const map = new Map<string, StoredPdfEntry>();
+  try {
+    if (!fs.existsSync(PDF_REGISTRY_FILE)) return map;
+    const raw = JSON.parse(fs.readFileSync(PDF_REGISTRY_FILE, 'utf8')) as Record<string, StoredPdfEntry>;
+    if (raw && typeof raw === 'object') {
+      for (const [key, val] of Object.entries(raw)) {
+        if (val && typeof val === 'object' && val.productId) {
+          map.set(key, val);
+        }
+      }
+    }
+  } catch {
+    // Corrupt registry file — start clean in memory without crashing server
+  }
+  return map;
+}
+
+const pdfRegistry = loadPdfRegistry();
+
+function persistPdfRegistry(): void {
+  ensurePrivateUploadDir();
+  const obj = Object.fromEntries(pdfRegistry.entries());
+  const tmpFile = `${PDF_REGISTRY_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpFile, PDF_REGISTRY_FILE);
+}
+
+function readFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return '';
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    return cfg.projectId || '';
+  } catch {
+    return '';
+  }
+}
+
+const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+let cachedGoogleJwks: { expiresAt: number; keys: Map<string, crypto.KeyObject> } | null = null;
+
+async function getGoogleSecureTokenKeys(): Promise<Map<string, crypto.KeyObject>> {
+  if (cachedGoogleJwks && cachedGoogleJwks.expiresAt > Date.now()) {
+    return cachedGoogleJwks.keys;
+  }
+  const res = await fetch(
+    'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'
+  );
+  if (!res.ok) throw new Error('Unable to fetch Firebase public keys.');
+  const data = (await res.json()) as { keys?: Array<Record<string, unknown> & { kid?: string }> };
+  const keys = new Map<string, crypto.KeyObject>();
+  for (const jwk of data.keys || []) {
+    if (jwk.kid) {
+      keys.set(
+        jwk.kid,
+        crypto.createPublicKey({ key: jwk as unknown as crypto.JsonWebKey, format: 'jwk' })
+      );
+    }
+  }
+  cachedGoogleJwks = { expiresAt: Date.now() + 60 * 60 * 1000, keys };
+  return keys;
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<{ email: string; emailVerified: boolean } | null> {
+  if (!FIREBASE_PROJECT_ID) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    exp?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (header.alg !== 'RS256' || !header.kid) return null;
+  if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+  if (typeof payload.exp !== 'number' || payload.exp * 1000 < Date.now()) return null;
+  if (!payload.email) return null;
+
+  const keys = await getGoogleSecureTokenKeys();
+  const key = keys.get(header.kid);
+  if (!key) return null;
+
+  const valid = crypto.verify(
+    'RSA-SHA256',
+    Buffer.from(`${headerB64}.${payloadB64}`, 'utf8'),
+    key,
+    Buffer.from(sigB64, 'base64url')
+  );
+  if (!valid) return null;
+  return { email: payload.email.toLowerCase(), emailVerified: Boolean(payload.email_verified) };
+}
+
+async function requireAdminPdfAccess(req: Request, res: Response): Promise<boolean> {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      res.status(401).json({ ok: false, error: 'Missing authentication token.' });
+      return false;
+    }
+    try {
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified || !verified.emailVerified || !ADMIN_EMAIL_ALLOWLIST.has(verified.email)) {
+        res.status(403).json({ ok: false, error: 'Admin account verification required.' });
+        return false;
+      }
+      return true;
+    } catch {
+      res.status(401).json({ ok: false, error: 'Could not verify admin session token.' });
+      return false;
+    }
+  }
+
+  // Live mode strictly requires a verified admin token
+  if (STORE_MODE === 'live') {
+    res.status(401).json({ ok: false, error: 'Admin sign-in required in live mode.' });
+    return false;
+  }
+
+  // Preview/demo mode: require explicit admin action header to block cross-site form requests
+  if (req.headers['x-requested-with'] !== 'NETodayAdmin') {
+    res.status(403).json({ ok: false, error: 'Admin request header required.' });
+    return false;
+  }
+  return true;
+}
+
+function toPublicAdminSummary(entry: StoredPdfEntry): ProductPdfSummary {
+  const { storagePath: _hidden, ...rest } = entry;
+  return rest;
+}
 
 const STATIC_ASSET_EXT_RE =
   /\.(js|mjs|cjs|css|map|png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|eot|otf|pdf|json|webmanifest|xml|txt|mp4|webm|wasm)$/i;
@@ -214,8 +391,173 @@ async function startServer() {
     }
   );
 
+  // Binary PDF upload route for admins MUST come before express.json()
+  app.post(
+    '/api/admin/products/:productId/pdf-upload',
+    express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '26mb' }),
+    async (req: Request, res: Response) => {
+      if (!checkRateLimit(`pdf-upload:${getClientIp(req)}`, 20, 60_000)) {
+        return res.status(429).json({ ok: false, error: 'Too many uploads. Please wait a minute.' });
+      }
+      if (!(await requireAdminPdfAccess(req, res))) return;
+
+      const productId = sanitizeProductId(String(req.params.productId || ''));
+      if (!productId) {
+        return res.status(400).json({ ok: false, error: 'Valid productId is required.' });
+      }
+
+      if (!Buffer.isBuffer(req.body) || req.body.byteLength === 0) {
+        return res.status(400).json({ ok: false, error: 'Please select a non-empty PDF file.' });
+      }
+      if (req.body.byteLength > MAX_PDF_UPLOAD_BYTES) {
+        return res.status(413).json({ ok: false, error: 'PDF file must be 25 MB or smaller.' });
+      }
+      if (!hasPdfMagicBytes(new Uint8Array(req.body.subarray(0, 8)))) {
+        return res.status(415).json({ ok: false, error: 'File does not appear to be a valid PDF document.' });
+      }
+
+      const rawNameHeader = String(req.query.fileName || req.headers['x-file-name'] || 'edition.pdf');
+      const fileName = sanitizePdfFileName(rawNameHeader);
+      const storageFileName = `${productId}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.pdf`;
+      const targetPath = resolveConfinedUploadPath(storageFileName);
+      if (!targetPath) {
+        return res.status(400).json({ ok: false, error: 'Invalid storage filename.' });
+      }
+
+      try {
+        ensurePrivateUploadDir();
+        // Clean up any previously uploaded binary for this product
+        const prev = pdfRegistry.get(productId);
+        if (prev?.storagePath) {
+          const oldPath = resolveConfinedUploadPath(prev.storagePath);
+          if (oldPath && fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+        }
+
+        fs.writeFileSync(targetPath, req.body, { mode: 0o600 });
+        const sha256 = crypto.createHash('sha256').update(req.body).digest('hex');
+        const entry: StoredPdfEntry = {
+          productId,
+          sourceType: 'upload',
+          fileName,
+          sizeBytes: req.body.byteLength,
+          sizeLabel: formatFileSize(req.body.byteLength),
+          displayLabel: fileName,
+          uploadedAt: new Date().toISOString(),
+          sha256,
+          storagePath: storageFileName,
+        };
+        pdfRegistry.set(productId, entry);
+        persistPdfRegistry();
+
+        return res.json({ ok: true, pdf: toPublicAdminSummary(entry) });
+      } catch (err) {
+        console.error('Private PDF upload failed:', err);
+        return res.status(500).json({ ok: false, error: 'Failed to store uploaded PDF securely.' });
+      }
+    }
+  );
+
   // JSON parsing for standard API endpoints
   app.use(express.json({ limit: '1mb' }));
+
+  // ---------------------------------------------------------------------------
+  // Admin PDF Source Management (External HTTPS Link or Uploaded Private PDF)
+  // ---------------------------------------------------------------------------
+  const pdfUrlSchema = z.object({
+    url: z.string().min(8).max(2000),
+    fileName: z.string().max(140).optional(),
+  });
+
+  app.get('/api/admin/products/pdfs', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const list: Record<string, ProductPdfSummary> = {};
+    for (const [id, entry] of pdfRegistry.entries()) {
+      list[id] = toPublicAdminSummary(entry);
+    }
+    return res.json({ ok: true, pdfs: list });
+  });
+
+  app.post('/api/admin/products/:productId/pdf-url', async (req: Request, res: Response) => {
+    if (!checkRateLimit(`pdf-url:${getClientIp(req)}`, 30, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Too many updates. Please wait a minute.' });
+    }
+    if (!(await requireAdminPdfAccess(req, res))) return;
+
+    const productId = sanitizeProductId(String(req.params.productId || ''));
+    if (!productId) {
+      return res.status(400).json({ ok: false, error: 'Valid productId is required.' });
+    }
+
+    const parsed = pdfUrlSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: 'Please provide a valid HTTPS PDF URL.' });
+    }
+
+    const check = validateExternalPdfUrl(parsed.data.url);
+    if (!check.ok || !check.normalizedUrl) {
+      return res.status(400).json({ ok: false, error: check.error || 'Invalid PDF URL.' });
+    }
+
+    const fileName = sanitizePdfFileName(parsed.data.fileName?.trim() || check.suggestedFileName || 'edition.pdf');
+
+    // Remove previous uploaded file if replacing an upload with a URL link
+    const prev = pdfRegistry.get(productId);
+    if (prev?.storagePath) {
+      const oldPath = resolveConfinedUploadPath(prev.storagePath);
+      if (oldPath && fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+    }
+
+    const entry: StoredPdfEntry = {
+      productId,
+      sourceType: 'url',
+      fileName,
+      sizeBytes: 0,
+      sizeLabel: 'External PDF',
+      displayLabel: maskExternalPdfUrl(check.normalizedUrl),
+      externalUrl: check.normalizedUrl,
+      uploadedAt: new Date().toISOString(),
+    };
+    pdfRegistry.set(productId, entry);
+    persistPdfRegistry();
+
+    return res.json({ ok: true, pdf: toPublicAdminSummary(entry) });
+  });
+
+  app.delete('/api/admin/products/:productId/pdf', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const productId = sanitizeProductId(String(req.params.productId || ''));
+    if (!productId) {
+      return res.status(400).json({ ok: false, error: 'Valid productId is required.' });
+    }
+    const existing = pdfRegistry.get(productId);
+    if (existing?.storagePath) {
+      const oldPath = resolveConfinedUploadPath(existing.storagePath);
+      if (oldPath && fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+    }
+    pdfRegistry.delete(productId);
+    persistPdfRegistry();
+    return res.json({ ok: true, productId });
+  });
+
+  app.post('/api/admin/products/:productId/pdf/preview-token', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const productId = sanitizeProductId(String(req.params.productId || ''));
+    if (!productId || !pdfRegistry.has(productId)) {
+      return res.status(404).json({ ok: false, error: 'No PDF is currently attached to this product.' });
+    }
+    const exp = Date.now() + 5 * 60_000;
+    const token = signDownloadToken({
+      productId,
+      orderId: 'ADMIN-VERIFY',
+      watermarkRef: 'ADMIN VERIFICATION',
+      exp,
+    });
+    return res.json({
+      ok: true,
+      downloadUrl: `/api/downloads/file/${encodeURIComponent(token)}`,
+      expiresAt: new Date(exp).toISOString(),
+    });
+  });
 
   // ---------------------------------------------------------------------------
   // Dynamic SEO Routes (Sitemap, Robots, Slug Redirect Registry)
@@ -252,11 +594,16 @@ async function startServer() {
   });
 
   app.post('/api/seo/redirects', (req: Request, res: Response) => {
+    if (!checkRateLimit(`seo-redirect:${getClientIp(req)}`, 30, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Too many redirect updates. Please wait a moment.' });
+    }
     const parsed = redirectSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: 'Provide valid lowercase slug values for type, oldSlug, and (for 301) newSlug.' });
     }
-    const oldSlug = parsed.data.oldSlug.toLowerCase().replace(/^\/+|\/+$/g, '');
+    let oldSlug = parsed.data.oldSlug.toLowerCase().replace(/^\/+|\/+$/g, '');
+    if (parsed.data.type === 'product') oldSlug = oldSlug.replace(/^product\//, '');
+    if (parsed.data.type === 'category') oldSlug = oldSlug.replace(/^category\//, '');
     if (!oldSlug) {
       return res.status(400).json({ ok: false, error: 'Invalid oldSlug path.' });
     }
@@ -268,7 +615,9 @@ async function startServer() {
         redirect: { from: gonePath, to: null, status: 410 },
       });
     }
-    const newSlug = (parsed.data.newSlug || '').toLowerCase();
+    let newSlug = (parsed.data.newSlug || '').toLowerCase().replace(/^\/+|\/+$/g, '');
+    if (parsed.data.type === 'product') newSlug = newSlug.replace(/^product\//, '');
+    if (parsed.data.type === 'category') newSlug = newSlug.replace(/^category\//, '');
     if (!newSlug || oldSlug === newSlug) {
       return res.status(400).json({ ok: false, error: 'Provide a different newSlug for 301 redirects.' });
     }
@@ -285,6 +634,45 @@ async function startServer() {
         status: 301,
       },
     });
+  });
+
+  // Public catalogue API (parity with Cloudflare Worker /api/products & /api/categories)
+  app.get('/api/products', (req: Request, res: Response) => {
+    const rawLimit = Number.parseInt(String(req.query.limit || '12'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 50) : 12;
+    const rawOffset = Number.parseInt(String(req.query.offset || '0'), 10);
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
+    const category = String(req.query.category || '').trim().toLowerCase().replace(/[^a-z0-9\-]/g, '');
+    const q = String(req.query.q || '').trim().slice(0, 80).toLowerCase();
+
+    let items = SEO_PRODUCTS.filter((p) => p.status === 'published');
+    if (category) items = items.filter((p) => p.categorySlug.toLowerCase() === category || p.categoryId.toLowerCase() === category);
+    if (q) {
+      items = items.filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.slug.toLowerCase().includes(q) ||
+          p.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    }
+    const paged = items.slice(offset, offset + limit);
+    const hasAuth = Boolean(req.headers.authorization);
+    res.setHeader(
+      'Cache-Control',
+      hasAuth ? 'no-store, private' : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+    );
+    return res.json({
+      ok: true,
+      products: paged,
+      pagination: { limit, offset, total: items.length, hasMore: offset + paged.length < items.length },
+      source: 'sample',
+    });
+  });
+
+  app.get('/api/categories', (_req: Request, res: Response) => {
+    const categories = SEO_CATEGORIES.filter((c) => c.status === 'active').sort((a, b) => a.order - b.order);
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+    return res.json({ ok: true, categories, source: 'sample' });
   });
 
   // ---------------------------------------------------------------------------
@@ -617,7 +1005,8 @@ async function startServer() {
     }
 
     const product = SERVER_CATALOG.find((p) => p.id === parsed.data.productId);
-    if (!product) {
+    const attachedPdf = pdfRegistry.get(parsed.data.productId);
+    if (!product && !attachedPdf) {
       return res.status(404).json({ ok: false, error: 'Requested digital product was not found.' });
     }
 
@@ -625,7 +1014,7 @@ async function startServer() {
     const exp = Date.now() + ttlMinutes * 60_000;
     const watermarkRef = `${parsed.data.orderId} | ${maskEmail(parsed.data.buyerEmail)}`;
     const token = signDownloadToken({
-      productId: product.id,
+      productId: parsed.data.productId,
       orderId: parsed.data.orderId,
       watermarkRef,
       exp,
@@ -649,6 +1038,27 @@ async function startServer() {
     const verified = verifyDownloadToken(decodeURIComponent(rawToken));
     if (!verified) {
       return res.status(403).send('Download link is invalid or has expired (links stay valid for 5–10 minutes).');
+    }
+
+    // 1. Check if admin attached a real uploaded PDF file or external HTTPS PDF URL
+    const attachedPdf = pdfRegistry.get(verified.productId);
+    if (attachedPdf) {
+      if (attachedPdf.sourceType === 'upload' && attachedPdf.storagePath) {
+        const resolvedFile = resolveConfinedUploadPath(attachedPdf.storagePath);
+        if (resolvedFile && fs.existsSync(resolvedFile)) {
+          const safeName = sanitizePdfFileName(attachedPdf.fileName);
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+          res.setHeader('Cache-Control', 'no-store, max-age=0');
+          return res.sendFile(resolvedFile);
+        }
+      } else if (attachedPdf.sourceType === 'url' && attachedPdf.externalUrl) {
+        const check = validateExternalPdfUrl(attachedPdf.externalUrl);
+        if (check.ok && check.normalizedUrl) {
+          res.setHeader('Cache-Control', 'no-store, max-age=0');
+          return res.redirect(302, check.normalizedUrl);
+        }
+      }
     }
 
     const product = SERVER_CATALOG.find((p) => p.id === verified.productId);
@@ -933,6 +1343,20 @@ async function startServer() {
     : null;
 
   if (vite) {
+    // Serve generated PWA files from dist/ before vite.middlewares so manifest & SW never 404 in dev mode
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.get(/^\/(manifest\.webmanifest|sw\.js|workbox-[a-z0-9]+\.js)$/i, (req: Request, res: Response, next: NextFunction) => {
+      const filePath = path.join(distDir, path.basename(req.path));
+      if (!fs.existsSync(filePath)) return next();
+      if (req.path.endsWith('.webmanifest')) {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      } else {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+      return res.sendFile(filePath);
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');

@@ -182,6 +182,10 @@ interface StoreContextValue {
   addProduct: (product: Product) => void;
   updateProductStatus: (productId: string, status: ProductStatus) => void;
   updateProductSeo: (productId: string, patch: { seoTitle: string; metaDescription: string; slug: string }) => void;
+  updateProductFileMeta: (
+    productId: string,
+    meta: { fileSize: string; pdfSourceType?: 'url' | 'upload'; pdfFileName?: string; hasPdfAttached: boolean }
+  ) => void;
   deleteProduct: (productId: string) => void;
   addCategory: (cat: Category) => void;
   toggleCategoryStatus: (catId: string) => void;
@@ -795,6 +799,36 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [appendAuditLog, notify]
   );
 
+  const updateProductFileMeta = useCallback(
+    (
+      productId: string,
+      meta: { fileSize: string; pdfSourceType?: 'url' | 'upload'; pdfFileName?: string; hasPdfAttached: boolean }
+    ) => {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId
+            ? {
+                ...p,
+                fileSize: meta.fileSize,
+                pdfSourceType: meta.pdfSourceType,
+                pdfFileName: meta.pdfFileName,
+                hasPdfAttached: meta.hasPdfAttached,
+                lastUpdated: new Date().toISOString().slice(0, 10),
+              }
+            : p
+        )
+      );
+      appendAuditLog(
+        meta.hasPdfAttached ? 'PDF Source Updated' : 'PDF Source Removed',
+        productId,
+        meta.hasPdfAttached
+          ? `${meta.pdfSourceType === 'url' ? 'External HTTPS URL' : 'Uploaded PDF'} (${meta.pdfFileName || meta.fileSize})`
+          : 'Detached PDF source from product'
+      );
+    },
+    [appendAuditLog]
+  );
+
   const deleteProduct = useCallback(
     (productId: string) => {
       setProducts((prev) => prev.filter((p) => p.id !== productId));
@@ -1025,6 +1059,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addProduct,
       updateProductStatus,
       updateProductSeo,
+      updateProductFileMeta,
       deleteProduct,
       addCategory,
       toggleCategoryStatus,
@@ -1094,6 +1129,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addProduct,
       updateProductStatus,
       updateProductSeo,
+      updateProductFileMeta,
       deleteProduct,
       addCategory,
       toggleCategoryStatus,

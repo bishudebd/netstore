@@ -91,6 +91,10 @@ export interface Product {
   tableOfContents: string[];
   samplePreviewNote: string;
   sampleQuestions?: ProductSampleQuestion[];
+  /** Non-sensitive admin indicator only — private URLs/paths stay strictly server-side */
+  pdfSourceType?: 'url' | 'upload';
+  pdfFileName?: string;
+  hasPdfAttached?: boolean;
 }
 
 export interface CartItem {

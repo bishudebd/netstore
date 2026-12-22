@@ -13,6 +13,15 @@ import { generateRobotsTxt, generateSitemapXml, type SeoCatalogSource } from '..
 import { SEO_CATEGORIES, SEO_PRODUCTS, type SeoCategory, type SeoProduct } from '../src/shared/seoCatalog.ts';
 import { renderGoneHtml, renderSsrHtml } from '../src/shared/ssrRenderer.ts';
 import {
+  formatFileSize,
+  hasPdfMagicBytes,
+  maskExternalPdfUrl,
+  MAX_PDF_UPLOAD_BYTES,
+  sanitizePdfFileName,
+  sanitizeProductId,
+  validateExternalPdfUrl,
+} from '../src/shared/pdfSource.ts';
+import {
   generateOrderId,
   timingSafeEqualStr,
   verifyRazorpayPaymentSignature,
@@ -474,6 +483,110 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return handleRazorpayWebhook(request, env);
   }
 
+  // Admin PDF source list & external HTTPS URL attachment (Supabase digital_files)
+  if (path === '/api/admin/products/pdfs' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: true, pdfs: {} });
+    }
+    const res = await supabaseRest<
+      {
+        product_id: string;
+        source_type?: string;
+        external_url?: string | null;
+        original_file_name?: string | null;
+        storage_path: string;
+        size_bytes: number;
+        sha256_checksum?: string | null;
+        created_at: string;
+      }[]
+    >(
+      env,
+      'digital_files?select=product_id,source_type,external_url,original_file_name,storage_path,size_bytes,sha256_checksum,created_at&order=created_at.desc&limit=500'
+    );
+    const pdfs: Record<string, unknown> = {};
+    for (const row of res.data || []) {
+      if (pdfs[row.product_id]) continue;
+      const isUrl = row.source_type === 'url' && Boolean(row.external_url);
+      const fileName = row.original_file_name || row.storage_path.split('/').pop() || 'edition.pdf';
+      pdfs[row.product_id] = {
+        productId: row.product_id,
+        sourceType: isUrl ? 'url' : 'upload',
+        fileName,
+        sizeBytes: Number(row.size_bytes || 0),
+        sizeLabel: isUrl ? 'External PDF' : formatFileSize(Number(row.size_bytes || 0)),
+        displayLabel: isUrl && row.external_url ? maskExternalPdfUrl(row.external_url) : fileName,
+        externalUrl: isUrl ? row.external_url || undefined : undefined,
+        uploadedAt: row.created_at,
+        sha256: row.sha256_checksum || undefined,
+      };
+    }
+    return json({ ok: true, pdfs });
+  }
+
+  const adminPdfUrlMatch = path.match(/^\/api\/admin\/products\/([a-zA-Z0-9_-]+)\/pdf-url$/);
+  if (adminPdfUrlMatch && method === 'POST') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    const productId = sanitizeProductId(adminPdfUrlMatch[1]);
+    const body = (await request.json().catch(() => null)) as { url?: string; fileName?: string } | null;
+    const check = validateExternalPdfUrl(body?.url || '');
+    if (!productId || !check.ok || !check.normalizedUrl) {
+      return json({ ok: false, error: check.error || 'Provide a valid https:// PDF URL.' }, 400);
+    }
+    const fileName = sanitizePdfFileName(body?.fileName || check.suggestedFileName || 'edition.pdf');
+    if (isSupabaseConfigured(env)) {
+      const storagePath = `external/${productId}/${Date.now()}-${crypto.randomUUID()}`;
+      await supabaseRest(env, 'digital_files', {
+        method: 'POST',
+        body: JSON.stringify({
+          product_id: productId,
+          source_type: 'url',
+          external_url: check.normalizedUrl,
+          original_file_name: fileName,
+          storage_bucket: 'external-link',
+          storage_path: storagePath,
+          mime_type: 'application/pdf',
+          size_bytes: 0,
+          uploaded_by: user.id,
+        }),
+      });
+    }
+    return json({
+      ok: true,
+      pdf: {
+        productId,
+        sourceType: 'url',
+        fileName,
+        sizeBytes: 0,
+        sizeLabel: 'External PDF',
+        displayLabel: maskExternalPdfUrl(check.normalizedUrl),
+        externalUrl: check.normalizedUrl,
+        uploadedAt: new Date().toISOString(),
+      },
+    });
+  }
+
+  const adminPdfDeleteMatch = path.match(/^\/api\/admin\/products\/([a-zA-Z0-9_-]+)\/pdf$/);
+  if (adminPdfDeleteMatch && method === 'DELETE') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    const productId = sanitizeProductId(adminPdfDeleteMatch[1]);
+    if (isSupabaseConfigured(env) && productId) {
+      await supabaseRest(env, `digital_files?product_id=eq.${encodeURIComponent(productId)}`, {
+        method: 'DELETE',
+      });
+    }
+    return json({ ok: true, productId });
+  }
+
   // Secure Direct Upload URL for Admins (large PDFs bypass Worker memory limits)
   if (path === '/api/storage/upload-url' && method === 'POST') {
     const user = await verifySupabaseUser(request, env);
@@ -481,17 +594,18 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
       return json({ ok: false, error: 'Admin authentication required.' }, 403);
     }
     const body = (await request.json().catch(() => null)) as { fileName?: string; productId?: string } | null;
-    if (!body?.fileName || !body.productId) {
+    const productId = sanitizeProductId(body?.productId || '');
+    if (!body?.fileName || !productId) {
       return json({ ok: false, error: 'Provide productId and fileName.' }, 400);
     }
-    const safeName = body.fileName.replace(/[^a-zA-Z0-9._-]/g, '-');
-    const storagePath = `${body.productId}/${Date.now()}-${safeName}`;
+    const safeName = sanitizePdfFileName(body.fileName);
+    const storagePath = `${productId}/${Date.now()}-${safeName}`;
     const result = await createSignedUploadUrl(env, env.SUPABASE_PRIVATE_BUCKET || 'paid-pdfs', storagePath);
     if (!result.ok) return json({ ok: false, error: result.error }, 502);
-    return json({ ...result, ok: true });
+    return json({ ...result, ok: true, fileName: safeName });
   }
 
-  // Optional Cloudflare R2 direct PDF upload for staff (validates MIME & size <= 25 MB)
+  // Optional Cloudflare R2 direct PDF upload for staff (validates MIME, magic bytes & size <= 25 MB)
   if (path === '/api/r2/upload' && method === 'POST') {
     if (!env.PDF_BUCKET) {
       return json({ ok: false, error: 'Cloudflare R2 binding PDF_BUCKET is not yet configured in wrangler.jsonc.' }, 503);
@@ -504,23 +618,26 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     if (!contentType.toLowerCase().includes('application/pdf')) {
       return json({ ok: false, error: 'Only application/pdf uploads are permitted.' }, 415);
     }
-    const productId = (url.searchParams.get('productId') || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    const fileName = (url.searchParams.get('fileName') || 'document.pdf').replace(/[^a-zA-Z0-9._-]/g, '-');
+    const productId = sanitizeProductId(url.searchParams.get('productId') || '');
+    const fileName = sanitizePdfFileName(url.searchParams.get('fileName') || 'document.pdf');
     if (!productId) {
       return json({ ok: false, error: 'Missing productId query parameter.' }, 400);
     }
     const bytes = await request.arrayBuffer();
-    if (bytes.byteLength === 0 || bytes.byteLength > 25 * 1024 * 1024) {
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_PDF_UPLOAD_BYTES) {
       return json({ ok: false, error: 'PDF size must be between 1 byte and 25 MB.' }, 413);
+    }
+    if (!hasPdfMagicBytes(new Uint8Array(bytes.slice(0, 8)))) {
+      return json({ ok: false, error: 'Uploaded file is not a valid PDF document.' }, 415);
     }
     const key = `paid/${productId}/${Date.now()}-${fileName}`;
     await env.PDF_BUCKET.put(key, bytes, {
       httpMetadata: { contentType: 'application/pdf', cacheControl: 'private, no-store' },
     });
-    return json({ ok: true, key, size: bytes.byteLength });
+    return json({ ok: true, key, fileName, size: bytes.byteLength });
   }
 
-  // Secure short-lived signed download URL (streams directly from Supabase Storage!)
+  // Secure short-lived signed download URL (streams directly from Supabase Storage or safe HTTPS link!)
   if (path === '/api/downloads/request-token' && method === 'POST') {
     const body = (await request.json().catch(() => null)) as {
       entitlementId?: string;
@@ -550,6 +667,8 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     const rpc = await supabaseRpc<{
       ok: boolean;
       error?: string;
+      source_type?: string;
+      external_url?: string;
       storage_bucket?: string;
       storage_path?: string;
     }>(env, 'consume_download_entitlement', {
@@ -559,8 +678,20 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
       p_ttl_minutes: ttlMinutes,
     });
 
-    if (!rpc.ok || !rpc.data?.ok || !rpc.data.storage_path) {
+    if (!rpc.ok || !rpc.data?.ok) {
       return json({ ok: false, error: rpc.data?.error || 'Download denied.' }, 403);
+    }
+
+    if (rpc.data.source_type === 'url' && rpc.data.external_url) {
+      const check = validateExternalPdfUrl(rpc.data.external_url);
+      if (!check.ok || !check.normalizedUrl) {
+        return json({ ok: false, error: 'Linked PDF URL is invalid or unsafe.' }, 400);
+      }
+      return json({ ok: true, downloadUrl: check.normalizedUrl, sourceType: 'url', ttlMinutes });
+    }
+
+    if (!rpc.data.storage_path) {
+      return json({ ok: false, error: 'No PDF file attached to this product.' }, 404);
     }
 
     const signed = await createSignedDownloadUrl(
@@ -571,7 +702,7 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     );
     if (!signed.ok) return json({ ok: false, error: signed.error }, 502);
 
-    return json({ ok: true, downloadUrl: signed.signedUrl, ttlMinutes });
+    return json({ ok: true, downloadUrl: signed.signedUrl, sourceType: 'upload', ttlMinutes });
   }
 
   // Gemini AI Generation via pure Fetch (no Node SDK dependency)
@@ -712,7 +843,7 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
           language?: string;
           author?: string;
           version?: string;
-          last_updated?: string;
+          updated_at?: string;
           seo_title?: string;
           meta_description?: string;
           featured?: boolean;
@@ -724,10 +855,10 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
           table_of_contents?: string[];
           sample_preview_note?: string;
         }[]
-      >(env, 'products?status=eq.published&select=*&limit=500'),
+      >(env, 'products?status=eq.published&select=id,title,slug,category_id,short_description,full_description,regular_price_paise,discounted_price_paise,cover_image,file_format,file_size,pages,language,author,version,updated_at,seo_title,meta_description,featured,bestseller,is_bundle,is_free,status,tags,table_of_contents,sample_preview_note&limit=500'),
       supabaseRest<
-        { id: string; name: string; slug: string; description?: string; sort_order?: number; status: string }[]
-      >(env, 'categories?status=eq.active&select=id,name,slug,description,sort_order,status&limit=100'),
+        { id: string; name: string; slug: string; description?: string; display_order?: number; status: string }[]
+      >(env, 'categories?status=eq.active&select=id,name,slug,description,display_order,status&order=display_order.asc&limit=100'),
     ]);
 
     const categories: SeoCategory[] =
@@ -737,7 +868,7 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
             name: c.name,
             slug: c.slug,
             description: c.description || `Browse ${c.name} digital study materials at NEToday Digital Store.`,
-            order: typeof c.sort_order === 'number' ? c.sort_order : idx + 1,
+            order: typeof c.display_order === 'number' ? c.display_order : idx + 1,
             status: 'active' as const,
           }))
         : SEO_CATEGORIES;
@@ -766,7 +897,7 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
               language: p.language || 'English',
               author: p.author || 'NEToday Editorial Team',
               version: p.version || '1.0',
-              lastUpdated: (p.last_updated || new Date().toISOString()).slice(0, 10),
+              lastUpdated: (p.updated_at || new Date().toISOString()).slice(0, 10),
               tags: Array.isArray(p.tags) ? p.tags : [],
               seoTitle: p.seo_title || `${p.title} – NEToday Digital Store`,
               metaDescription: p.meta_description || p.short_description || p.title,
@@ -787,22 +918,26 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
   }
 }
 
-async function lookupSupabaseSlugRedirect(
+async function lookupSupabaseRedirect(
   env: Env,
-  entityType: 'product' | 'category',
-  oldSlug: string
-): Promise<string | null> {
+  sourcePath: string
+): Promise<{ targetPath: string | null; statusCode: 301 | 410 } | null> {
   if (!isSupabaseConfigured(env)) return null;
   try {
-    const res = await supabaseRest<{ new_slug: string }[]>(
+    const clean = sourcePath.length > 1 && sourcePath.endsWith('/') ? sourcePath.slice(0, -1) : sourcePath;
+    const res = await supabaseRest<{ target_path: string | null; status_code: number }[]>(
       env,
-      `slug_redirects?entity_type=eq.${encodeURIComponent(entityType)}&old_slug=eq.${encodeURIComponent(oldSlug)}&select=new_slug&limit=1`
+      `redirects?active=eq.true&source_path=eq.${encodeURIComponent(clean.toLowerCase())}&select=target_path,status_code&limit=1`
     );
-    if (res.ok && res.data && res.data[0]?.new_slug) {
-      return res.data[0].new_slug;
+    const row = res.ok && res.data?.[0];
+    if (row) {
+      if (row.status_code === 410) return { targetPath: null, statusCode: 410 };
+      if (row.status_code === 301 && row.target_path && row.target_path !== clean) {
+        return { targetPath: row.target_path, statusCode: 301 };
+      }
     }
   } catch {
-    // Table may not exist yet — safely ignore
+    // Table may not be migrated yet — safely ignore
   }
   return null;
 }
@@ -872,40 +1007,16 @@ export default {
       });
     }
 
-    // Check optional Supabase slug_redirects table for dynamic product/category slug changes
-    const prodMatch = url.pathname.match(/^\/product\/([^/]+)$/i);
-    if (prodMatch) {
-      const slug = decodeURIComponent(prodMatch[1]).toLowerCase();
-      if (!knownProductSlugs.has(slug)) {
-        const dbTarget = await lookupSupabaseSlugRedirect(env, 'product', slug);
-        if (dbTarget && dbTarget !== slug) {
-          return new Response(null, {
-            status: 301,
-            headers: {
-              Location: new URL(`/product/${dbTarget}${url.search}`, url.origin).toString(),
-              'Cache-Control': 'public, max-age=3600',
-            },
-          });
-        }
-      }
-    }
-
-    const catMatch = url.pathname.match(/^\/category\/([^/]+)$/i);
-    if (catMatch) {
-      const slug = decodeURIComponent(catMatch[1]).toLowerCase();
-      const knownCats = new Set((catalog.categories || []).map((c) => c.slug));
-      if (!knownCats.has(slug)) {
-        const dbTarget = await lookupSupabaseSlugRedirect(env, 'category', slug);
-        if (dbTarget && dbTarget !== slug) {
-          return new Response(null, {
-            status: 301,
-            headers: {
-              Location: new URL(`/category/${dbTarget}${url.search}`, url.origin).toString(),
-              'Cache-Control': 'public, max-age=3600',
-            },
-          });
-        }
-      }
+    // Check Supabase public.redirects table for dynamic 301 / 410 rules
+    const dbRedirect = await lookupSupabaseRedirect(env, url.pathname);
+    if (dbRedirect?.statusCode === 301 && dbRedirect.targetPath) {
+      return new Response(null, {
+        status: 301,
+        headers: {
+          Location: new URL(`${dbRedirect.targetPath}${url.search}`, url.origin).toString(),
+          'Cache-Control': 'public, max-age=3600',
+        },
+      });
     }
 
     // 2. Fetch built index.html template and inject HTTP 410 Gone or route-specific SSR HTML & SEO meta
@@ -916,7 +1027,7 @@ export default {
     }
     const templateHtml = await templateRes.text();
 
-    if (isRouteGone(url.pathname)) {
+    if (dbRedirect?.statusCode === 410 || isRouteGone(url.pathname)) {
       const gone = renderGoneHtml(templateHtml, url.pathname, base);
       const goneHeaders = new Headers({
         'Content-Type': 'text/html; charset=utf-8',
