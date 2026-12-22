@@ -22,6 +22,16 @@ import {
   validateExternalPdfUrl,
   type ProductPdfSummary,
 } from './src/shared/pdfSource.ts';
+import {
+  ALL_PERMISSIONS,
+  parseMockQuestionsCsv,
+  sanitizeSafeText,
+  validateSiteConfig,
+  type MarketingCampaign,
+  type PermissionKey,
+  type RoleMatrix,
+} from './src/shared/siteBuilder.ts';
+import { appendSecurityLog, loadCmsState, saveCmsState } from './src/server/cmsStore.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const NODE_ENV = process.env.NODE_ENV || 'development';
@@ -556,6 +566,280 @@ async function startServer() {
       ok: true,
       downloadUrl: `/api/downloads/file/${encodeURIComponent(token)}`,
       expiresAt: new Date(exp).toISOString(),
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Dynamic Website Builder, Appearance Tokens, Revisions, RBAC & Marketing APIs
+  // ---------------------------------------------------------------------------
+  app.get('/api/site/config', (_req: Request, res: Response) => {
+    const state = loadCmsState();
+    res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=300');
+    return res.json({
+      ok: true,
+      config: state.published,
+      campaigns: state.campaigns.filter((c) => c.enabled),
+    });
+  });
+
+  app.get('/api/admin/site/config', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    res.setHeader('Cache-Control', 'no-store, private');
+    return res.json({
+      ok: true,
+      published: state.published,
+      draft: state.draft,
+      revisions: state.revisions.slice(0, 20),
+    });
+  });
+
+  app.put('/api/admin/site/draft', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    if (!checkRateLimit(`cms-draft:${getClientIp(req)}`, 40, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Too many save requests. Please wait a moment.' });
+    }
+    const validation = validateSiteConfig(req.body?.config ?? req.body);
+    if (!validation.ok) {
+      return res.status(400).json({ ok: false, error: validation.error });
+    }
+    const state = loadCmsState();
+    state.draft = {
+      ...validation.config,
+      revision: state.published.revision,
+      updatedBy: sanitizeSafeText(req.body?.actorEmail, 120, 'admin@netoday.in'),
+    };
+    appendSecurityLog(state, {
+      actorEmail: state.draft.updatedBy,
+      actorRole: 'super_admin',
+      eventType: 'site_draft_saved',
+      success: true,
+      details: `Saved Website Builder draft (${state.draft.sections.length} sections).`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, draft: state.draft });
+  });
+
+  app.post('/api/admin/site/publish', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    if (!checkRateLimit(`cms-pub:${getClientIp(req)}`, 20, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Too many publish requests. Please wait.' });
+    }
+    const state = loadCmsState();
+    const candidate = req.body?.config ?? state.draft;
+    const validation = validateSiteConfig(candidate);
+    if (!validation.ok) {
+      return res.status(400).json({ ok: false, error: validation.error });
+    }
+    const nextRev = (state.published.revision || 1) + 1;
+    const actor = sanitizeSafeText(req.body?.actorEmail, 120, 'bishudeb@netoday.in');
+    const label = sanitizeSafeText(req.body?.label, 100, `Published revision v${nextRev}`);
+    const now = new Date().toISOString();
+
+    const nextConfig = {
+      ...validation.config,
+      revision: nextRev,
+      updatedAt: now,
+      updatedBy: actor,
+    };
+
+    state.revisions = state.revisions.map((r) =>
+      r.status === 'published' ? { ...r, status: 'archived' as const } : r
+    );
+    state.revisions.unshift({
+      id: `rev-${nextRev}-${Date.now()}`,
+      revision: nextRev,
+      label,
+      status: 'published',
+      createdBy: actor,
+      createdAt: now,
+      config: nextConfig,
+    });
+    state.revisions = state.revisions.slice(0, 30);
+    state.published = nextConfig;
+    state.draft = nextConfig;
+
+    appendSecurityLog(state, {
+      actorEmail: actor,
+      actorRole: 'super_admin',
+      eventType: 'site_published',
+      success: true,
+      details: `Published revision v${nextRev}: ${label}`,
+    });
+    saveCmsState(state);
+    res.setHeader('Cache-Control', 'no-store, private');
+    return res.json({
+      ok: true,
+      published: state.published,
+      draft: state.draft,
+      revisions: state.revisions.slice(0, 20),
+    });
+  });
+
+  app.post('/api/admin/site/revisions/:revisionId/restore', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const revisionId = String(req.params.revisionId || '');
+    const state = loadCmsState();
+    const target = state.revisions.find((r) => r.id === revisionId);
+    if (!target) {
+      return res.status(404).json({ ok: false, error: 'Revision not found.' });
+    }
+    const actor = sanitizeSafeText(req.body?.actorEmail, 120, 'bishudeb@netoday.in');
+    const nextRev = (state.published.revision || 1) + 1;
+    const now = new Date().toISOString();
+    const restoredConfig = {
+      ...target.config,
+      revision: nextRev,
+      updatedAt: now,
+      updatedBy: actor,
+    };
+    state.revisions = state.revisions.map((r) =>
+      r.status === 'published' ? { ...r, status: 'archived' as const } : r
+    );
+    state.revisions.unshift({
+      id: `rev-${nextRev}-${Date.now()}`,
+      revision: nextRev,
+      label: `Restored from v${target.revision}`,
+      status: 'published',
+      createdBy: actor,
+      createdAt: now,
+      config: restoredConfig,
+    });
+    state.published = restoredConfig;
+    state.draft = restoredConfig;
+    appendSecurityLog(state, {
+      actorEmail: actor,
+      actorRole: 'super_admin',
+      eventType: 'site_revision_restored',
+      success: true,
+      details: `Restored revision v${target.revision} as live v${nextRev}.`,
+    });
+    saveCmsState(state);
+    return res.json({
+      ok: true,
+      published: state.published,
+      draft: state.draft,
+      revisions: state.revisions.slice(0, 20),
+    });
+  });
+
+  app.get('/api/admin/rbac/matrix', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    return res.json({ ok: true, permissions: ALL_PERMISSIONS, roleMatrix: state.roleMatrix });
+  });
+
+  app.put('/api/admin/rbac/matrix', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const incoming = req.body?.roleMatrix;
+    if (!incoming || typeof incoming !== 'object') {
+      return res.status(400).json({ ok: false, error: 'Invalid role matrix payload.' });
+    }
+    const validKeys = new Set<PermissionKey>(ALL_PERMISSIONS.map((p) => p.key));
+    const sanitized: RoleMatrix = {};
+    for (const [role, perms] of Object.entries(incoming as Record<string, unknown>)) {
+      if (!/^[a-z_]{2,40}$/.test(role) || !Array.isArray(perms)) continue;
+      sanitized[role] = Array.from(
+        new Set(perms.filter((p): p is PermissionKey => typeof p === 'string' && validKeys.has(p as PermissionKey)))
+      );
+    }
+    // Privilege-escalation guard: super_admin always retains every permission (cannot self-lockout)
+    sanitized.super_admin = ALL_PERMISSIONS.map((p) => p.key);
+    sanitized.customer = [];
+
+    const state = loadCmsState();
+    state.roleMatrix = sanitized;
+    appendSecurityLog(state, {
+      actorEmail: sanitizeSafeText(req.body?.actorEmail, 120, 'bishudeb@netoday.in'),
+      actorRole: 'super_admin',
+      eventType: 'rbac_matrix_updated',
+      success: true,
+      details: `Updated permissions across ${Object.keys(sanitized).length} roles.`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, roleMatrix: state.roleMatrix });
+  });
+
+  app.get('/api/admin/security/logs', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    return res.json({ ok: true, logs: state.securityLogs });
+  });
+
+  app.get('/api/admin/marketing', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    return res.json({ ok: true, campaigns: state.campaigns });
+  });
+
+  app.post('/api/admin/marketing', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const body = req.body || {};
+    const title = sanitizeSafeText(body.title, 120);
+    if (!title) return res.status(400).json({ ok: false, error: 'Campaign title is required.' });
+    const kind = ['banner', 'flash_sale', 'popup', 'referral'].includes(body.kind) ? body.kind : 'banner';
+    const frequency = ['once_per_session', 'once_per_day', 'always'].includes(body.frequency)
+      ? body.frequency
+      : 'once_per_session';
+    const rawHref = sanitizeSafeText(body.ctaHref, 500, '');
+    if (rawHref && !(rawHref.startsWith('/') || rawHref.startsWith('https://'))) {
+      return res.status(400).json({ ok: false, error: 'CTA URL must start with https:// or /.' });
+    }
+    const campaign: MarketingCampaign = {
+      id: sanitizeSafeText(body.id, 60, `cmp-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-'),
+      kind,
+      title,
+      message: sanitizeSafeText(body.message, 320, ''),
+      ctaLabel: sanitizeSafeText(body.ctaLabel, 60, 'Learn More'),
+      ctaHref: rawHref || '/products',
+      discountPercent:
+        body.discountPercent !== undefined && body.discountPercent !== ''
+          ? Math.min(95, Math.max(0, Number(body.discountPercent) || 0))
+          : undefined,
+      frequency,
+      startsAt: sanitizeSafeText(body.startsAt, 40, '') || undefined,
+      endsAt: sanitizeSafeText(body.endsAt, 40, '') || undefined,
+      enabled: Boolean(body.enabled ?? true),
+      updatedAt: new Date().toISOString(),
+    };
+    const state = loadCmsState();
+    const idx = state.campaigns.findIndex((c) => c.id === campaign.id);
+    if (idx >= 0) state.campaigns[idx] = campaign;
+    else state.campaigns.unshift(campaign);
+    saveCmsState(state);
+    return res.json({ ok: true, campaign, campaigns: state.campaigns });
+  });
+
+  app.delete('/api/admin/marketing/:id', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const id = String(req.params.id || '');
+    const state = loadCmsState();
+    state.campaigns = state.campaigns.filter((c) => c.id !== id);
+    saveCmsState(state);
+    return res.json({ ok: true, campaigns: state.campaigns });
+  });
+
+  app.post('/api/admin/mock-tests/import-csv', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const csvText = typeof req.body?.csv === 'string' ? req.body.csv : '';
+    const existingQuestions = Array.isArray(req.body?.existingQuestions)
+      ? req.body.existingQuestions.filter((q: unknown): q is string => typeof q === 'string')
+      : [];
+    if (!csvText.trim()) {
+      return res.status(400).json({ ok: false, error: 'CSV content is empty.' });
+    }
+    if (csvText.length > 500_000) {
+      return res.status(413).json({ ok: false, error: 'CSV exceeds 500 KB limit.' });
+    }
+    const result = parseMockQuestionsCsv(csvText, existingQuestions);
+    return res.json({
+      ok: true,
+      validCount: result.valid.length,
+      duplicateCount: result.duplicates.length,
+      errorCount: result.errors.length,
+      valid: result.valid,
+      duplicates: result.duplicates,
+      errors: result.errors,
     });
   });
 

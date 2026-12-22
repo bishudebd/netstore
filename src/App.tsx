@@ -1,5 +1,7 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { X, AlertTriangle } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
+import { isSafeHrefOrUrl } from './shared/siteBuilder';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { StoreHeader } from './components/StoreHeader';
 import { StoreFooter } from './components/StoreFooter';
@@ -125,6 +127,118 @@ const MockTestRunnerPage = lazyWithRetry(
   'mock-test-runner'
 );
 
+const StorefrontOverlays: React.FC = () => {
+  const { siteConfig, navigate } = useStore();
+  const [popupOpen, setPopupOpen] = useState(false);
+
+  const popup = siteConfig.popup;
+  useEffect(() => {
+    if (!popup.enabled || !popup.title) {
+      setPopupOpen(false);
+      return;
+    }
+    try {
+      if (popup.frequency === 'once_per_session') {
+        if (window.sessionStorage.getItem('nd_promo_seen') === '1') return;
+      } else if (popup.frequency === 'once_per_day') {
+        const last = Number(window.localStorage.getItem('nd_promo_ts') || '0');
+        if (Date.now() - last < 86_400_000) return;
+      }
+      setPopupOpen(true);
+    } catch {
+      setPopupOpen(true);
+    }
+  }, [popup.enabled, popup.title, popup.frequency]);
+
+  const dismissPopup = () => {
+    setPopupOpen(false);
+    try {
+      if (popup.frequency === 'once_per_session') {
+        window.sessionStorage.setItem('nd_promo_seen', '1');
+      } else if (popup.frequency === 'once_per_day') {
+        window.localStorage.setItem('nd_promo_ts', String(Date.now()));
+      }
+    } catch {
+      // Ignore storage errors in restricted iframes
+    }
+  };
+
+  const safeHref = popup.ctaHref && isSafeHrefOrUrl(popup.ctaHref) ? popup.ctaHref : '/mock-tests';
+
+  return (
+    <>
+      {siteConfig.system.maintenanceMode && (
+        <div
+          role="status"
+          className="flex items-center justify-center gap-2 border-b border-amber-500/40 bg-amber-50 px-4 py-2 text-center text-xs font-medium text-amber-950 dark:bg-amber-950/60 dark:text-amber-100"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{siteConfig.system.maintenanceMessage}</span>
+        </div>
+      )}
+
+      {popupOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={popup.title}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#071426]/65 p-4 backdrop-blur-[2px]"
+        >
+          <div className="relative w-full max-w-md border border-[#D4AF37]/50 bg-[#FAF9F6] p-6 text-[#0B132B] shadow-2xl dark:bg-[#0E1833] dark:text-[#FAF9F6]">
+            <button
+              type="button"
+              onClick={dismissPopup}
+              aria-label="Close promotion"
+              className="absolute right-3 top-3 p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-[#D4AF37] cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#8A6208] dark:text-[#D4AF37]">
+              Announcement
+            </p>
+            <h2 className="font-editorial mt-1.5 text-xl font-bold">{popup.title}</h2>
+            <p className="mt-2 text-sm leading-relaxed text-[#64748B] dark:text-[#CBD5E1]">{popup.message}</p>
+            <div className="mt-5 flex flex-wrap items-center gap-2.5">
+              {safeHref.startsWith('http') ? (
+                <a
+                  href={safeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={dismissPopup}
+                  className="btn-gold-gradient inline-flex min-h-[40px] items-center px-5 py-2 text-xs font-bold"
+                >
+                  {popup.ctaLabel || 'Learn More'}
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissPopup();
+                    if (safeHref === '/mock-tests') navigate({ page: 'mock-tests' });
+                    else if (safeHref === '/bundles') navigate({ page: 'products', filter: 'bundles' });
+                    else if (safeHref === '/free-resources') navigate({ page: 'products', filter: 'free' });
+                    else navigate({ page: 'products' });
+                  }}
+                  className="btn-gold-gradient inline-flex min-h-[40px] items-center px-5 py-2 text-xs font-bold cursor-pointer"
+                >
+                  {popup.ctaLabel || 'Explore Now'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissPopup}
+                className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#64748B] hover:text-[#0B132B] dark:text-[#CBD5E1] cursor-pointer"
+              >
+                Maybe later
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
 const AppShell: React.FC = () => {
   const { route } = useStore();
   const isAdminRoute = route.page === 'admin';
@@ -196,6 +310,7 @@ const AppShell: React.FC = () => {
     <div className="flex min-h-screen flex-col bg-[#FAF9F6] text-[#0B132B] dark:bg-[#070D1F] dark:text-[#F4F2EC]">
       <SeoHead />
       <OfflineIndicator />
+      <StorefrontOverlays />
       <StoreHeader />
       <main className="flex-1">
         <Suspense fallback={<RouteSkeleton />}>{renderPage()}</Suspense>

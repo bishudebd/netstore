@@ -38,6 +38,7 @@ export const StoreHeader: React.FC = () => {
     announcementDismissed,
     dismissAnnouncement,
     settings,
+    siteConfig,
   } = useStore();
   const [searchOpen, setSearchOpen] = useState(false);
   const [queryText, setQueryText] = useState('');
@@ -77,12 +78,12 @@ export const StoreHeader: React.FC = () => {
 
   return (
     <>
-      {settings.announcementVisible && !announcementDismissed && (
+      {(siteConfig.announcement.enabled ?? settings.announcementVisible) && !announcementDismissed && (
         <div className="border-b border-[#E8B73E]/25 bg-[#102B50] text-[#F9D978]">
           <div className="mx-auto flex h-9 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 text-xs">
             <p className="truncate font-medium tracking-wide text-[#F7F8FC]">
-              <span className="mr-2 font-semibold text-[#F9D978]">NEToday:</span>
-              {settings.announcement}
+              <span className="mr-2 font-semibold text-[#F9D978]">{siteConfig.appearance.brandName || 'NEToday'}:</span>
+              {siteConfig.announcement.text || settings.announcement}
             </p>
             <button
               type="button"
@@ -104,11 +105,20 @@ export const StoreHeader: React.FC = () => {
             to={{ page: 'home' }}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-[#FFFFFF] transition-opacity hover:opacity-90 cursor-pointer"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-md bg-gradient-to-br from-[#E8B73E] to-[#F9D978] text-xs font-extrabold tracking-tight text-[#071426] shadow-sm">
-              NE
-            </span>
+            {siteConfig.appearance.logoUrl ? (
+              <img
+                src={siteConfig.appearance.logoUrl}
+                alt={siteConfig.appearance.brandName || 'NEToday'}
+                className="h-8 w-8 rounded-md object-contain"
+              />
+            ) : (
+              <span className="flex h-8 w-8 items-center justify-center rounded-md bg-gradient-to-br from-[#E8B73E] to-[#F9D978] text-xs font-extrabold tracking-tight text-[#071426] shadow-sm">
+                NE
+              </span>
+            )}
             <span className="font-editorial text-[16px] sm:text-lg font-extrabold tracking-tight">
-              NEToday <span className="text-[#F9D978]">Store</span>
+              {siteConfig.appearance.brandName || 'NEToday'}{' '}
+              <span className="text-[#F9D978]">{siteConfig.appearance.brandHighlight || 'Store'}</span>
             </span>
           </AppLink>
 

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Eye, EyeOff, ListChecks, ArrowLeft } from 'lucide-react';
+import { Plus, Trash2, Eye, EyeOff, ListChecks, ArrowLeft, Upload, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { AppLink } from './AppLink';
+import { importMockQuestionsCsv } from '../lib/adminApi';
+import type { ParsedCsvQuestionRow } from '../shared/siteBuilder';
 import type { MockTest, MockTestDifficulty, MockTestQuestion } from '../types/store';
 
 function slugify(value: string): string {
@@ -14,6 +16,7 @@ function slugify(value: string): string {
 
 export const AdminMockTestsPanel: React.FC = () => {
   const {
+    firebaseUser,
     mockTests,
     addMockTest,
     toggleMockTestPublished,
@@ -44,10 +47,73 @@ export const AdminMockTestsPanel: React.FC = () => {
   const [qDifficulty, setQDifficulty] = useState<MockTestDifficulty>('medium');
   const [explanation, setExplanation] = useState('');
 
+  // Bulk CSV import state
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvText, setCsvText] = useState('');
+  const [csvChecking, setCsvChecking] = useState(false);
+  const [csvPreview, setCsvPreview] = useState<{
+    valid: ParsedCsvQuestionRow[];
+    duplicates: { rowNumber: number; question: string }[];
+    errors: { rowNumber: number; error: string }[];
+  } | null>(null);
+
   // Inline delete confirm (never window.confirm)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const activeTest = mockTests.find((t) => t.id === activeTestId) || null;
+
+  const SAMPLE_CSV = [
+    'question,option_a,option_b,option_c,option_d,answer,explanation,subject,difficulty',
+    '"What is the capital city of Tripura?",Agartala,Dharmanagar,Udaipur,Kailashahar,A,"Agartala is the capital and largest city of Tripura.",Tripura GK,easy',
+    '"Which river flows beside Agartala?",Gomati,Howrah,Manu,Khowai,B,"The Howrah (Haora) river flows alongside Agartala.",Tripura Geography,medium',
+  ].join('\n');
+
+  const handleValidateCsv = async () => {
+    if (!activeTest || !csvText.trim()) {
+      notify('Paste CSV rows or upload a .csv file first.', 'error');
+      return;
+    }
+    setCsvChecking(true);
+    const res = await importMockQuestionsCsv(
+      firebaseUser,
+      csvText,
+      activeTest.questions.map((q) => q.question)
+    );
+    setCsvChecking(false);
+    if (!res.ok) {
+      notify(res.error || 'CSV validation failed.', 'error');
+      return;
+    }
+    setCsvPreview({
+      valid: res.valid,
+      duplicates: res.duplicates,
+      errors: res.errors,
+    });
+    notify(
+      `Validated: ${res.validCount} ready, ${res.duplicateCount} duplicates, ${res.errorCount} errors.`,
+      res.validCount > 0 ? 'success' : 'info'
+    );
+  };
+
+  const handleCommitCsv = () => {
+    if (!activeTest || !csvPreview || csvPreview.valid.length === 0) return;
+    csvPreview.valid.forEach((row, idx) => {
+      const q: MockTestQuestion = {
+        id: `q-csv-${Date.now()}-${idx}`,
+        question: row.question,
+        options: row.options,
+        answerIndex: row.answerIndex,
+        explanation: row.explanation,
+        subject: row.subject || activeTest.examCategory,
+        difficulty: row.difficulty,
+      };
+      addMockTestQuestion(activeTest.id, q);
+    });
+    notify(`Imported ${csvPreview.valid.length} verified questions.`, 'success');
+    setCsvText('');
+    setCsvPreview(null);
+    setCsvOpen(false);
+  };
 
   const handleCreateTest = (e: React.FormEvent) => {
     e.preventDefault();
@@ -130,24 +196,127 @@ export const AdminMockTestsPanel: React.FC = () => {
               {activeTest.examCategory} · {activeTest.questions.length} questions · {activeTest.durationMinutes} min · +{activeTest.marksPerQuestion} / -{activeTest.negativeMarks}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => toggleMockTestPublished(activeTest.id)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#0B132B]/20 px-4 py-2 text-xs font-semibold dark:border-white/20 cursor-pointer"
-          >
-            {activeTest.published ? (
-              <>
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Unpublish (Draft)</span>
-              </>
-            ) : (
-              <>
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Publish Test</span>
-              </>
-            )}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCsvOpen((v) => !v)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#D4AF37]/60 bg-[#FAF9F6] px-4 py-2 text-xs font-semibold text-[#0B132B] hover:border-[#D4AF37] dark:bg-[#0B132B] dark:text-[#D4AF37] cursor-pointer"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{csvOpen ? 'Hide CSV Import' : 'Bulk CSV Import'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleMockTestPublished(activeTest.id)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#0B132B]/20 px-4 py-2 text-xs font-semibold dark:border-white/20 cursor-pointer"
+            >
+              {activeTest.published ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Unpublish (Draft)</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Publish Test</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        {/* Bulk CSV Import Panel */}
+        {csvOpen && (
+          <div className="space-y-3 border border-[#D4AF37]/50 bg-[#FAF9F6] p-5 dark:bg-[#0B132B]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#0B132B] dark:text-[#FAF9F6]">
+                  Bulk Import MCQ Questions via CSV
+                </h3>
+                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  Columns: <code className="font-mono">question,option_a,option_b,option_c,option_d,answer,explanation,subject,difficulty</code> (automatically detects duplicates).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCsvText(SAMPLE_CSV)}
+                  className="border border-[#0B132B]/20 px-2.5 py-1.5 text-[11px] font-semibold hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
+                >
+                  Load Sample CSV
+                </button>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 border border-[#0B132B]/20 px-2.5 py-1.5 text-[11px] font-semibold hover:border-[#D4AF37] dark:border-white/20">
+                  <Upload className="h-3 w-3" aria-hidden="true" />
+                  <span>Choose .csv</span>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    className="sr-only"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      if (file.size > 500_000) {
+                        notify('CSV file must be 500 KB or smaller.', 'error');
+                        return;
+                      }
+                      setCsvText(await file.text());
+                      setCsvPreview(null);
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <textarea
+              rows={5}
+              value={csvText}
+              onChange={(e) => {
+                setCsvText(e.target.value);
+                setCsvPreview(null);
+              }}
+              placeholder="Paste CSV rows here..."
+              className="w-full border border-[#0B132B]/20 bg-white p-3 font-mono text-xs dark:border-white/20 dark:bg-[#0E1833]"
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleValidateCsv}
+                disabled={csvChecking}
+                className="inline-flex min-h-[38px] items-center gap-1.5 bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:opacity-50 dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer"
+              >
+                {csvChecking && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>Validate &amp; Detect Duplicates</span>
+              </button>
+              {csvPreview && csvPreview.valid.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleCommitCsv}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 bg-[#059669] px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <span>Import {csvPreview.valid.length} Valid Question{csvPreview.valid.length === 1 ? '' : 's'}</span>
+                </button>
+              )}
+            </div>
+
+            {csvPreview && (
+              <div className="space-y-2 border-t border-[#0B132B]/10 pt-3 text-xs dark:border-white/10">
+                <p className="font-semibold">
+                  <span className="text-[#059669]">{csvPreview.valid.length} valid</span> ·{' '}
+                  <span className="text-amber-600">{csvPreview.duplicates.length} duplicate(s) skipped</span> ·{' '}
+                  <span className="text-rose-600">{csvPreview.errors.length} error(s)</span>
+                </p>
+                {csvPreview.errors.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-5 text-rose-600 dark:text-rose-400">
+                    {csvPreview.errors.slice(0, 6).map((err) => (
+                      <li key={`err-${err.rowNumber}`}>Row {err.rowNumber}: {err.error}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Add Question Form */}
         <form

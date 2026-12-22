@@ -142,3 +142,14 @@
 .skeleton {
   animation: skeletonPulse 1.6s ease-in-out infinite;
 }
+
+/* Super Admin Appearance Typography Presets */
+[data-nd-font="modern"] .font-editorial {
+  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -0.025em;
+}
+
+[data-nd-font="classic"] .font-editorial {
+  font-family: "Playfair Display", Georgia, serif;
+  letter-spacing: -0.01em;
+}

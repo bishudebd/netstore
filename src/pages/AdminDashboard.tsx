@@ -30,11 +30,20 @@ import {
   Upload,
   CheckCircle2,
   FileCheck2,
+  LayoutTemplate,
+  Palette,
+  Megaphone,
+  ShieldCheck,
+  Copy,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { AppLink } from '../components/AppLink';
 import { AdminSeoManager } from '../components/AdminSeoManager';
 import { AdminMockTestsPanel } from '../components/AdminMockTestsPanel';
+import { AdminSiteBuilder } from '../components/AdminSiteBuilder';
+import { AdminAppearancePanel } from '../components/AdminAppearancePanel';
+import { AdminMarketingPanel } from '../components/AdminMarketingPanel';
+import { AdminRbacPanel } from '../components/AdminRbacPanel';
 import {
   AdminPdfSourceModal,
   fetchAllAdminPdfs,
@@ -54,6 +63,8 @@ const AdminCharts = lazy(() => import('../components/AdminCharts'));
 
 type AdminSection =
   | 'overview'
+  | 'website-builder'
+  | 'appearance'
   | 'products'
   | 'categories'
   | 'mock-tests'
@@ -63,10 +74,12 @@ type AdminSection =
   | 'customers'
   | 'downloads'
   | 'coupons'
+  | 'marketing'
   | 'automation'
   | 'emails'
   | 'support'
   | 'seo'
+  | 'rbac'
   | 'integrations'
   | 'settings'
   | 'audit';
@@ -83,6 +96,8 @@ const STAFF_ROLES: UserRole[] = [
 
 const ALL_SECTIONS: AdminSection[] = [
   'overview',
+  'website-builder',
+  'appearance',
   'products',
   'categories',
   'mock-tests',
@@ -92,10 +107,12 @@ const ALL_SECTIONS: AdminSection[] = [
   'customers',
   'downloads',
   'coupons',
+  'marketing',
   'automation',
   'emails',
   'support',
   'seo',
+  'rbac',
   'integrations',
   'settings',
   'audit',
@@ -322,6 +339,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
 
   const navItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'website-builder', label: 'Website Builder', icon: LayoutTemplate },
+    { id: 'appearance', label: 'Appearance & Brand', icon: Palette },
     { id: 'products', label: 'Products', icon: Package },
     { id: 'categories', label: 'Categories', icon: FolderTree },
     { id: 'mock-tests', label: 'Mock Tests', icon: FileCheck2 },
@@ -331,10 +350,12 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'downloads', label: 'PDF Files & Downloads', icon: Download },
     { id: 'coupons', label: 'Coupons', icon: Tag },
+    { id: 'marketing', label: 'Marketing & Popups', icon: Megaphone },
     { id: 'automation', label: 'Automation & Quotas', icon: Workflow },
     { id: 'emails', label: 'Email System', icon: Mail },
     { id: 'support', label: 'Support Tickets', icon: LifeBuoy },
     { id: 'seo', label: 'SEO Manager', icon: Globe },
+    { id: 'rbac', label: 'Roles & Permissions', icon: ShieldCheck },
     { id: 'integrations', label: 'Integrations & Health', icon: Shield },
     { id: 'settings', label: 'Settings', icon: Sliders },
     { id: 'audit', label: 'Security & Audit Logs', icon: FileSearch },
@@ -834,17 +855,40 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                             {formatINR(p.isFree ? 0 : p.discountedPricePaise)}
                           </td>
                           <td className="px-4 py-3">
-                            <select
-                              value={p.status}
-                              onChange={(e) => updateProductStatus(p.id, e.target.value as ProductStatus)}
-                              className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-1 text-xs capitalize dark:border-white/20 dark:bg-[#0B132B]"
-                            >
-                              <option value="draft">Draft</option>
-                              <option value="under_review">Under Review</option>
-                              <option value="approved">Approved</option>
-                              <option value="published">Published</option>
-                              <option value="archived">Archived</option>
-                            </select>
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={p.status}
+                                onChange={(e) => updateProductStatus(p.id, e.target.value as ProductStatus)}
+                                className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-1 text-xs capitalize dark:border-white/20 dark:bg-[#0B132B]"
+                              >
+                                <option value="draft">Draft</option>
+                                <option value="under_review">Under Review</option>
+                                <option value="approved">Approved</option>
+                                <option value="published">Published</option>
+                                <option value="archived">Archived</option>
+                              </select>
+                              <button
+                                type="button"
+                                title="Duplicate as draft"
+                                onClick={() => {
+                                  const ts = Date.now().toString(36);
+                                  addProduct({
+                                    ...p,
+                                    id: `prod-${ts}`,
+                                    title: `${p.title} (Copy)`,
+                                    slug: `${p.slug}-copy-${ts.slice(-4)}`,
+                                    status: 'draft',
+                                    featured: false,
+                                    bestseller: false,
+                                    hasPdfAttached: false,
+                                    lastUpdated: new Date().toISOString().slice(0, 10),
+                                  });
+                                }}
+                                className="inline-flex items-center border border-[#0B132B]/20 p-1.5 text-[#64748B] hover:border-[#D4AF37] hover:text-[#0B132B] dark:border-white/20 dark:hover:text-[#D4AF37] cursor-pointer"
+                              >
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1114,9 +1158,48 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {/* CUSTOMERS */}
           {section === 'customers' && (
             <div className="space-y-4">
-              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Aggregated from active order records ({customers.length} unique reader{customers.length === 1 ? '' : 's'}). {isDemo ? 'Showing sample data in Demo Mode.' : ''}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Aggregated from active order records ({customers.length} unique reader{customers.length === 1 ? '' : 's'}). {isDemo ? 'Showing sample data in Demo Mode.' : ''}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const esc = (v: string | number) => {
+                      const s = String(v).replace(/"/g, '""');
+                      return /^[=+\-@]/.test(s) ? `"'${s}"` : `"${s}"`;
+                    };
+                    const lines = [
+                      'Name,Email,State,Captured Orders,Total Orders,Total Spent INR,Last Order',
+                      ...customers.map((c) =>
+                        [
+                          esc(c.name),
+                          esc(c.email),
+                          esc(c.state),
+                          esc(c.captured),
+                          esc(c.orders),
+                          esc((c.spentPaise / 100).toFixed(2)),
+                          esc(c.lastOrder),
+                        ].join(',')
+                      ),
+                    ];
+                    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `netdigital-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    notify('Exported customer directory CSV.', 'success');
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#0B132B]/20 bg-white px-3 py-1.5 text-xs font-semibold hover:border-[#D4AF37] dark:border-white/20 dark:bg-[#0E1833] cursor-pointer"
+                >
+                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
               <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
                 <table className="w-full min-w-[680px] text-left text-sm">
                   <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
@@ -1479,6 +1562,12 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             </div>
           )}
 
+          {/* DYNAMIC SUPER ADMIN MODULES */}
+          {section === 'website-builder' && <AdminSiteBuilder />}
+          {section === 'appearance' && <AdminAppearancePanel />}
+          {section === 'marketing' && <AdminMarketingPanel />}
+          {section === 'rbac' && <AdminRbacPanel />}
+
           {/* SEO MANAGER */}
           {section === 'seo' && <AdminSeoManager />}
           {section === 'mock-tests' && <AdminMockTestsPanel />}
@@ -1540,7 +1629,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                   <h2 className="font-editorial text-lg font-semibold">Razorpay Webhook &amp; Storage</h2>
                   <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Production Webhook URL (raw body HMAC-SHA256 verified):</p>
                   <p className="border border-[#0B132B]/10 bg-[#FAF9F6] px-3 py-2 font-mono text-xs dark:border-white/10 dark:bg-[#0B132B]">
-                    https://store.netoday.in/api/webhooks/razorpay
+                    https://shop.netoday.in/api/webhooks/razorpay
                   </p>
                   <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
                     Private Bucket: <span className="font-mono font-semibold text-[#0B132B] dark:text-[#D4AF37]">{integrationStatus?.privateBucket || 'paid-pdfs'}</span>

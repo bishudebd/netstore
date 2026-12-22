@@ -65,6 +65,13 @@ import type {
   WebsiteSettings,
 } from '../types/store';
 import { parsePathToRoute, resolveRedirect, routeToPath } from '../shared/routes';
+import {
+  DEFAULT_SITE_CONFIG,
+  applyAppearanceTokensToDocument,
+  type MarketingCampaign,
+  type SiteConfig,
+} from '../shared/siteBuilder';
+import { fetchPublicSiteConfig } from '../lib/adminApi';
 
 export interface ToastItem {
   id: string;
@@ -174,6 +181,9 @@ interface StoreContextValue {
   auditLogs: AuditLog[];
   settings: WebsiteSettings;
   integrationStatus: IntegrationStatus | null;
+  siteConfig: SiteConfig;
+  activeCampaigns: MarketingCampaign[];
+  refreshSiteConfig: () => Promise<void>;
 
   // Cart & Wishlist Actions
   addToCart: (productId: string, openDrawer?: boolean) => void;
@@ -283,6 +293,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   ]);
   const [settings, setSettings] = useState<WebsiteSettings>(INITIAL_SETTINGS);
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
+  const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const [activeCampaigns, setActiveCampaigns] = useState<MarketingCampaign[]>([]);
+
+  const refreshSiteConfig = useCallback(async () => {
+    const res = await fetchPublicSiteConfig();
+    setSiteConfig(res.config);
+    setActiveCampaigns(res.campaigns);
+  }, []);
+
+  useEffect(() => {
+    void refreshSiteConfig();
+  }, [refreshSiteConfig]);
+
+  useEffect(() => {
+    applyAppearanceTokensToDocument(siteConfig.appearance);
+  }, [siteConfig.appearance]);
 
   const notify = useCallback((message: string, tone: 'success' | 'error' | 'info' = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1164,6 +1190,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs,
       settings,
       integrationStatus,
+      siteConfig,
+      activeCampaigns,
+      refreshSiteConfig,
       addToCart,
       buyNow,
       removeFromCart,
@@ -1242,6 +1271,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       auditLogs,
       settings,
       integrationStatus,
+      siteConfig,
+      activeCampaigns,
+      refreshSiteConfig,
       addToCart,
       buyNow,
       removeFromCart,

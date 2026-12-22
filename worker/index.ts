@@ -22,6 +22,14 @@ import {
   validateExternalPdfUrl,
 } from '../src/shared/pdfSource.ts';
 import {
+  ALL_PERMISSIONS,
+  DEFAULT_ROLE_MATRIX,
+  DEFAULT_SITE_CONFIG,
+  parseMockQuestionsCsv,
+  validateSiteConfig,
+  type SiteConfig,
+} from '../src/shared/siteBuilder.ts';
+import {
   generateOrderId,
   timingSafeEqualStr,
   verifyRazorpayPaymentSignature,
@@ -585,6 +593,119 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
       });
     }
     return json({ ok: true, productId });
+  }
+
+  // Dynamic Website Builder & Appearance Config (Public edge-cached read)
+  if (path === '/api/site/config' && method === 'GET') {
+    if (isSupabaseConfigured(env)) {
+      const [cfgRes, campRes] = await Promise.all([
+        supabaseRest<{ value: SiteConfig }[]>(env, 'public_settings?id=eq.site_builder_v1&select=value&limit=1'),
+        supabaseRest<unknown[]>(env, 'marketing_campaigns?enabled=eq.true&order=updated_at.desc&limit=20'),
+      ]);
+      const published = cfgRes.ok && cfgRes.data?.[0]?.value ? cfgRes.data[0].value : DEFAULT_SITE_CONFIG;
+      return json(
+        { ok: true, config: published, campaigns: campRes.ok && campRes.data ? campRes.data : [] },
+        200,
+        { 'Cache-Control': 'public, max-age=15, s-maxage=60, stale-while-revalidate=300' }
+      );
+    }
+    return json(
+      { ok: true, config: DEFAULT_SITE_CONFIG, campaigns: [] },
+      200,
+      { 'Cache-Control': 'public, max-age=15, s-maxage=60, stale-while-revalidate=300' }
+    );
+  }
+
+  if (path === '/api/admin/site/config' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: true, published: DEFAULT_SITE_CONFIG, draft: DEFAULT_SITE_CONFIG, revisions: [] });
+    }
+    const [pubRes, revRes] = await Promise.all([
+      supabaseRest<{ value: SiteConfig }[]>(env, 'public_settings?id=eq.site_builder_v1&select=value&limit=1'),
+      supabaseRest<unknown[]>(env, 'site_config_revisions?order=revision_number.desc&limit=20'),
+    ]);
+    const published = pubRes.ok && pubRes.data?.[0]?.value ? pubRes.data[0].value : DEFAULT_SITE_CONFIG;
+    return json({ ok: true, published, draft: published, revisions: revRes.ok && revRes.data ? revRes.data : [] });
+  }
+
+  if ((path === '/api/admin/site/draft' && method === 'PUT') || (path === '/api/admin/site/publish' && method === 'POST')) {
+    const user = await verifySupabaseUser(request, env);
+    const isPublish = path.endsWith('/publish');
+    if (!user || !isStaffRole(user.role) || (isPublish && !['super_admin', 'admin'].includes(user.role))) {
+      return json({ ok: false, error: 'Authorized admin role required.' }, 403);
+    }
+    const body = (await request.json().catch(() => null)) as { config?: unknown; label?: string } | null;
+    const validation = validateSiteConfig(body?.config ?? body);
+    if (!validation.ok) return json({ ok: false, error: validation.error }, 400);
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: false, error: 'Supabase PostgreSQL secrets are not configured on this Worker.' }, 503);
+    }
+    const now = new Date().toISOString();
+    const rev = (validation.config.revision || 1) + (isPublish ? 1 : 0);
+    const nextConfig: SiteConfig = { ...validation.config, revision: rev, updatedAt: now, updatedBy: user.email };
+
+    if (isPublish) {
+      await supabaseRest(env, 'public_settings', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: JSON.stringify({ id: 'site_builder_v1', value: nextConfig, updated_at: now }),
+      });
+    }
+    await supabaseRest(env, 'site_config_revisions', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: `rev-${rev}-${Date.now()}`,
+        revision_number: rev,
+        status: isPublish ? 'published' : 'draft',
+        label: body?.label || (isPublish ? `Published v${rev}` : `Draft v${rev}`),
+        config: nextConfig,
+        created_by: user.id,
+        created_by_email: user.email,
+        published_at: isPublish ? now : null,
+      }),
+    });
+    return json({ ok: true, [isPublish ? 'published' : 'draft']: nextConfig });
+  }
+
+  if (path === '/api/admin/rbac/matrix' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || user.role !== 'super_admin') {
+      return json({ ok: false, error: 'Super Admin access required.' }, 403);
+    }
+    return json({ ok: true, permissions: ALL_PERMISSIONS, roleMatrix: DEFAULT_ROLE_MATRIX });
+  }
+
+  if (path === '/api/admin/security/logs' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || user.role !== 'super_admin') {
+      return json({ ok: false, error: 'Super Admin access required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) return json({ ok: true, logs: [] });
+    const res = await supabaseRest<unknown[]>(env, 'security_login_logs?order=created_at.desc&limit=100');
+    return json({ ok: true, logs: res.ok && res.data ? res.data : [] });
+  }
+
+  if (path === '/api/admin/mock-tests/import-csv' && method === 'POST') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    const body = (await request.json().catch(() => null)) as { csv?: string; existingQuestions?: string[] } | null;
+    const csvText = typeof body?.csv === 'string' ? body.csv : '';
+    if (!csvText.trim()) return json({ ok: false, error: 'CSV content is empty.' }, 400);
+    if (csvText.length > 500_000) return json({ ok: false, error: 'CSV exceeds 500 KB limit.' }, 413);
+    const result = parseMockQuestionsCsv(csvText, Array.isArray(body?.existingQuestions) ? body.existingQuestions : []);
+    return json({
+      ok: true,
+      validCount: result.valid.length,
+      duplicateCount: result.duplicates.length,
+      errorCount: result.errors.length,
+      ...result,
+    });
   }
 
   // Secure Direct Upload URL for Admins (large PDFs bypass Worker memory limits)

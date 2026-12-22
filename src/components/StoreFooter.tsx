@@ -4,7 +4,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { AppLink } from './AppLink';
 
 export const StoreFooter: React.FC = () => {
-  const { settings, notify } = useStore();
+  const { settings, siteConfig, notify } = useStore();
   const [email, setEmail] = useState('');
   const [consent, setConsent] = useState(false);
 
@@ -25,17 +25,31 @@ export const StoreFooter: React.FC = () => {
         <div className="grid grid-cols-1 gap-12 md:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-4">
             <h3 className="font-editorial text-xl font-extrabold text-[#FFFFFF]">
-              NEToday <span className="text-[#F9D978]">Store</span>
+              {siteConfig.appearance.brandName || 'NEToday'}{' '}
+              <span className="text-[#F9D978]">{siteConfig.appearance.brandHighlight || 'Store'}</span>
             </h3>
             <p className="text-sm font-medium text-[#F9D978]">
-              {settings.tagline}
+              {siteConfig.appearance.tagline || settings.tagline}
             </p>
             <p className="text-sm leading-relaxed text-[#CBD5E1]">
               Curated digital study editions, syllabus guides, MCQ banks, and executive career templates for Tripura, Northeast India, and India.
             </p>
             <p className="text-xs text-[#94A3B8]">
-              A publishing initiative of {settings.parentCompany} · {settings.address}
+              A publishing initiative of {settings.parentCompany} · {siteConfig.system.address || settings.address}
             </p>
+            {(siteConfig.system.socialLinks.telegram || siteConfig.system.socialLinks.youtube || siteConfig.system.socialLinks.instagram) && (
+              <div className="flex flex-wrap gap-3 text-xs text-[#CBD5E1]">
+                {siteConfig.system.socialLinks.telegram && (
+                  <a href={siteConfig.system.socialLinks.telegram} target="_blank" rel="noopener noreferrer" className="hover:text-[#F9D978]">Telegram</a>
+                )}
+                {siteConfig.system.socialLinks.youtube && (
+                  <a href={siteConfig.system.socialLinks.youtube} target="_blank" rel="noopener noreferrer" className="hover:text-[#F9D978]">YouTube</a>
+                )}
+                {siteConfig.system.socialLinks.instagram && (
+                  <a href={siteConfig.system.socialLinks.instagram} target="_blank" rel="noopener noreferrer" className="hover:text-[#F9D978]">Instagram</a>
+                )}
+              </div>
+            )}
             <div className="pt-1">
               <PWAInstallButton variant="footer" />
             </div>
