@@ -1062,43 +1062,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             </div>
           )}
 
-          {/* ORDERS */}
-          {section === 'orders' && (
-            <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
-              <table className="w-full min-w-[700px] text-left text-sm">
-                <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">Order</th>
-                    <th className="px-4 py-3 font-medium">Customer</th>
-                    <th className="px-4 py-3 font-medium">Status</th>
-                    <th className="px-4 py-3 text-right font-medium">Amount</th>
-                    <th className="px-4 py-3 text-right font-medium">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-                  {orders.map((o) => (
-                    <tr key={o.id}>
-                      <td className="px-4 py-3 font-mono text-xs">{o.id}</td>
-                      <td className="px-4 py-3 text-xs">{o.userName} · {o.userEmail}</td>
-                      <td className="px-4 py-3 capitalize text-xs">{o.paymentStatus}</td>
-                      <td className="px-4 py-3 text-right font-semibold tabular-nums">{formatINR(o.totalPaise)}</td>
-                      <td className="px-4 py-3 text-right">
-                        {o.paymentStatus === 'captured' && (
-                          <button
-                            type="button"
-                            onClick={() => processRefund(o.id)}
-                            className="text-xs font-medium text-rose-600 hover:underline"
-                          >
-                            Refund &amp; Revoke
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          {/* ORDERS (Unified Phase 5 Panel) */}
+          {section === 'orders' && <AdminPaymentsPanel initialTab="orders" />}
 
           {/* CUSTOMERS */}
           {section === 'customers' && (
@@ -1298,80 +1263,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             </div>
           )}
 
-          {/* COUPONS */}
-          {section === 'coupons' && (
-            <div className="space-y-5">
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!couponCode.trim()) return;
-                  const val = Number(couponValue);
-                  addCoupon({
-                    code: couponCode.trim().toUpperCase(),
-                    type: couponType,
-                    value: couponType === 'fixed' ? val * 100 : val,
-                    minOrderPaise: 9900,
-                    maxUses: 200,
-                    usedCount: 0,
-                    perCustomerLimit: 1,
-                    firstOrderOnly: false,
-                    expiresAt: '2027-12-31',
-                    active: true,
-                    description: couponType === 'percentage' ? `${val}% off` : `Flat ₹${val} off`,
-                  });
-                  setCouponCode('');
-                }}
-                className="grid grid-cols-1 gap-3 sm:grid-cols-4"
-              >
-                <input
-                  type="text"
-                  placeholder="CODE (e.g. FEST20)"
-                  value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                  className="border border-[#0B132B]/20 bg-white px-3 py-2 text-sm font-mono dark:border-white/20 dark:bg-[#0E1833]"
-                />
-                <select
-                  value={couponType}
-                  onChange={(e) => setCouponType(e.target.value as 'percentage' | 'fixed')}
-                  className="border border-[#0B132B]/20 bg-white px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0E1833]"
-                >
-                  <option value="percentage">Percentage (%)</option>
-                  <option value="fixed">Fixed Amount (₹)</option>
-                </select>
-                <input
-                  type="number"
-                  min={1}
-                  value={couponValue}
-                  onChange={(e) => setCouponValue(e.target.value)}
-                  className="border border-[#0B132B]/20 bg-white px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0E1833]"
-                />
-                <button type="submit" className="bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
-                  Add Coupon
-                </button>
-              </form>
-              <div className="divide-y divide-[#0B132B]/8 border border-[#0B132B]/10 bg-white dark:divide-white/10 dark:border-white/10 dark:bg-[#0E1833]">
-                {coupons.map((c) => (
-                  <div key={c.code} className="flex items-center justify-between px-4 py-3.5 text-sm">
-                    <div>
-                      <p className="font-mono font-semibold">{c.code}</p>
-                      <p className="text-xs text-[#64748B]">{c.description} · {c.usedCount}/{c.maxUses} used · Exp {c.expiresAt}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleCoupon(c.code)}
-                      className={`px-3 py-1 text-xs font-semibold ${
-                        c.active
-                          ? 'bg-emerald-50 text-[#059669] dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'bg-slate-100 text-[#64748B] dark:bg-slate-800 dark:text-slate-300'
-                      }`}
-                    >
-                      {c.active ? 'Active' : 'Paused'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* COUPONS (Unified Phase 5 Panel) */}
+          {section === 'coupons' && <AdminPaymentsPanel initialTab="coupons" />}
 
           {/* AUTOMATION & FREE QUOTA MONITORING */}
           {section === 'automation' && (
@@ -1521,7 +1414,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {section === 'question-bank' && (
             <AdminQuestionBankPanel onOpenMockTests={() => selectSection('mock-tests')} />
           )}
-          {section === 'payments' && <AdminPaymentsPanel />}
+          {section === 'payments' && <AdminPaymentsPanel initialTab="settings" />}
           {section === 'profile' && <AdminProfilePanel />}
 
           {/* LIVE PHASE 2 CMS MODULES */}

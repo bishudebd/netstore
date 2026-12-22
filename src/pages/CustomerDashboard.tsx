@@ -10,15 +10,20 @@ import {
   FileText,
   MailWarning,
   Sparkles,
+  GraduationCap,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../data/catalog';
 import { ProductCard } from '../components/ProductCard';
 import { AppLink } from '../components/AppLink';
+import { StudentExamDashboardPanel } from '../components/StudentExamDashboardPanel';
 import { fetchCustomerLibrary } from '../lib/productApi';
+import { fetchMyOrders, recoverGuestOrder } from '../lib/commerceApi';
 import type { DownloadAuditRecord, ManagedEntitlement } from '../shared/productCatalog';
+import type { CommerceOrder, InvoiceRecord } from '../shared/commerce';
+import { InvoiceModal } from '../components/InvoiceModal';
 
-type Tab = 'overview' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
+type Tab = 'overview' | 'exams' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
 
 export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab = 'overview' }) => {
   const {
@@ -44,6 +49,12 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
   const [stateName, setStateName] = useState(session?.state || 'Tripura');
   const [serverEnts, setServerEnts] = useState<ManagedEntitlement[] | null>(null);
   const [serverLogs, setServerLogs] = useState<DownloadAuditRecord[] | null>(null);
+  const [serverOrders, setServerOrders] = useState<CommerceOrder[]>([]);
+  const [serverInvoices, setServerInvoices] = useState<InvoiceRecord[]>([]);
+  const [activeInvoice, setActiveInvoice] = useState<InvoiceRecord | null>(null);
+  const [recOrderId, setRecOrderId] = useState('');
+  const [recEmail, setRecEmail] = useState(session?.email || '');
+  const [recMsg, setRecMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (!session) return;
@@ -53,6 +64,11 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
       if (!active || !res.ok) return;
       if (res.entitlements.length > 0) setServerEnts(res.entitlements);
       if (res.downloadLogs.length > 0) setServerLogs(res.downloadLogs);
+    });
+    void fetchMyOrders(uid, session.email).then((res) => {
+      if (!active || !res.ok) return;
+      setServerOrders(res.orders);
+      setServerInvoices(res.invoices);
     });
     return () => {
       active = false;
@@ -98,14 +114,33 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
   const myWishlist = products.filter((p) => wishlist.includes(p.id));
   const myTickets = tickets.filter((t) => t.userId === session.uid || t.userEmail === session.email);
 
-  const printInvoice = (orderId: string) => {
-    const order = myOrders.find((o) => o.id === orderId);
-    if (!order) return;
+  const viewInvoiceForOrder = (orderId: string) => {
+    const inv = serverInvoices.find((i) => i.orderId === orderId);
+    if (inv) {
+      setActiveInvoice(inv);
+      return;
+    }
     window.print();
+  };
+
+  const handleGuestRecover = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecMsg(null);
+    const res = await recoverGuestOrder(recOrderId.trim(), recEmail.trim());
+    if (!res.ok || !res.order) {
+      setRecMsg({ ok: false, text: res.error || 'No matching purchase found.' });
+      return;
+    }
+    setRecMsg({
+      ok: true,
+      text: `Found ${res.order.id} (${res.order.status} / ${res.order.fulfillmentStatus}) — ${formatINR(res.order.totalPaise)}.`,
+    });
+    if (res.invoice) setActiveInvoice(res.invoice);
   };
 
   const navTabs: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Library Overview', icon: LayoutDashboard },
+    { id: 'exams', label: 'Exams & Tests', icon: GraduationCap },
     { id: 'downloads', label: 'My Downloads', icon: Download },
     { id: 'orders', label: 'Orders & Invoices', icon: Package },
     { id: 'wishlist', label: 'Saved Wishlist', icon: Heart },
@@ -251,54 +286,124 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
           )}
 
           {activeTab === 'orders' && (
-            <div className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]">
-              <h2 className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-                Orders &amp; Invoices
-              </h2>
-              {myOrders.length === 0 ? (
-                <p className="mt-4 text-sm text-[#64748B]">No orders recorded yet.</p>
-              ) : (
-                <div className="mt-5 overflow-x-auto">
-                  <table className="w-full min-w-[560px] text-left text-sm">
-                    <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
-                      <tr>
-                        <th className="py-3 font-medium">Order / Invoice</th>
-                        <th className="py-3 font-medium">Editions</th>
-                        <th className="py-3 font-medium">Status</th>
-                        <th className="py-3 text-right font-medium">Total</th>
-                        <th className="py-3 text-right font-medium">Invoice</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-                      {myOrders.map((o) => (
-                        <tr key={o.id}>
-                          <td className="py-3.5 font-mono text-xs">
-                            <p className="font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{o.id}</p>
-                            <p className="text-[#64748B]">{o.invoiceNumber}</p>
-                          </td>
-                          <td className="py-3.5 text-[#0B132B] dark:text-[#E6DFCE]">{o.items.length} file(s)</td>
-                          <td className="py-3.5 capitalize text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                            {o.paymentStatus}
-                          </td>
-                          <td className="py-3.5 text-right font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">
-                            {formatINR(o.totalPaise)}
-                          </td>
-                          <td className="py-3.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => printInvoice(o.id)}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]"
-                            >
-                              <FileText className="h-3.5 w-3.5" />
-                              <span>Print</span>
-                            </button>
-                          </td>
+            <div className="space-y-6">
+              <div className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]">
+                <h2 className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                  Orders &amp; Invoices
+                </h2>
+                {serverOrders.length === 0 && myOrders.length === 0 ? (
+                  <p className="mt-4 text-sm text-[#64748B]">No orders recorded yet.</p>
+                ) : (
+                  <div className="mt-5 overflow-x-auto">
+                    <table className="w-full min-w-[600px] text-left text-sm">
+                      <thead className="border-b border-[#0B132B]/10 text-xs text-[#64748B] dark:border-white/10">
+                        <tr>
+                          <th className="py-3 font-medium">Order / Invoice</th>
+                          <th className="py-3 font-medium">Items</th>
+                          <th className="py-3 font-medium">Status</th>
+                          <th className="py-3 text-right font-medium">Total</th>
+                          <th className="py-3 text-right font-medium">Invoice</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                        {(serverOrders.length > 0
+                          ? serverOrders.map((o) => ({
+                              id: o.id,
+                              invoiceNumber: o.invoiceNumber,
+                              count: o.items.length,
+                              status: o.status,
+                              fulfillment: o.fulfillmentStatus,
+                              totalPaise: o.totalPaise,
+                              refundedPaise: o.refundedPaise,
+                            }))
+                          : myOrders.map((o) => ({
+                              id: o.id,
+                              invoiceNumber: o.invoiceNumber,
+                              count: o.items.length,
+                              status: o.paymentStatus,
+                              fulfillment: o.paymentStatus === 'captured' ? 'fulfilled' : 'pending',
+                              totalPaise: o.totalPaise,
+                              refundedPaise: 0,
+                            }))
+                        ).map((o) => (
+                          <tr key={o.id}>
+                            <td className="py-3.5 font-mono text-xs">
+                              <p className="font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{o.id}</p>
+                              <p className="text-[#64748B]">{o.invoiceNumber}</p>
+                            </td>
+                            <td className="py-3.5 text-[#0B132B] dark:text-[#E6DFCE]">{o.count} item(s)</td>
+                            <td className="py-3.5 capitalize text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
+                              <span>{o.status.replace('_', ' ')}</span>
+                              <span className="block text-[11px] text-[#64748B]">Access: {o.fulfillment}</span>
+                            </td>
+                            <td className="py-3.5 text-right font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">
+                              <p>{formatINR(o.totalPaise)}</p>
+                              {o.refundedPaise > 0 && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                                  Refunded {formatINR(o.refundedPaise)}
+                                </p>
+                              )}
+                            </td>
+                            <td className="py-3.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => viewInvoiceForOrder(o.id)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]"
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                                <span>View Invoice</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <form
+                onSubmit={handleGuestRecover}
+                className="border border-[#0B132B]/10 bg-white p-6 space-y-4 dark:border-white/10 dark:bg-[#0E1833]"
+              >
+                <div>
+                  <h3 className="font-editorial text-lg font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+                    Recover a Guest Purchase
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Checked out as a guest? Enter your Order ID (or Invoice Number) and purchase email to restore access and view your receipt.
+                  </p>
                 </div>
-              )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Order ID or INV-ND-..."
+                    value={recOrderId}
+                    onChange={(e) => setRecOrderId(e.target.value)}
+                    className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 font-mono text-xs dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                  <input
+                    type="email"
+                    required
+                    placeholder="Purchase email"
+                    value={recEmail}
+                    onChange={(e) => setRecEmail(e.target.value)}
+                    className="border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]"
+                  >
+                    Recover Order
+                  </button>
+                </div>
+                {recMsg && (
+                  <p className={`text-xs ${recMsg.ok ? 'text-emerald-600' : 'text-rose-600'}`}>{recMsg.text}</p>
+                )}
+              </form>
+
+              {activeInvoice && <InvoiceModal invoice={activeInvoice} onClose={() => setActiveInvoice(null)} />}
             </div>
           )}
 
@@ -357,7 +462,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                             {myOrders.some((o) => o.id === ent.orderId) && (
                               <button
                                 type="button"
-                                onClick={() => printInvoice(ent.orderId)}
+                                onClick={() => viewInvoiceForOrder(ent.orderId)}
                                 className="inline-flex min-h-[40px] items-center gap-1 border border-[#0B132B]/20 px-3 py-2 text-xs font-semibold hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
                               >
                                 <FileText className="h-3.5 w-3.5" />
@@ -512,6 +617,13 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                 </ul>
               )}
             </div>
+          )}
+
+          {activeTab === 'exams' && (
+            <StudentExamDashboardPanel
+              userId={session.isDemoSession ? 'demo-customer-01' : session.uid}
+              userEmail={session.email}
+            />
           )}
         </main>
       </div>

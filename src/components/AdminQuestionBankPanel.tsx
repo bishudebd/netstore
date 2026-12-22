@@ -1,145 +1,715 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowRight, FileQuestion, Search } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Edit3,
+  FileQuestion,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  adminBatchVerifyQuestions,
+  adminCreateQuestion,
+  adminFetchExamMeta,
+  adminFetchQuestions,
+  adminImportCommit,
+  adminImportPreview,
+  adminQuestionAction,
+  adminRescoreQuestion,
+  adminUpdateQuestion,
+  adminVerifyQuestion,
+} from '../lib/examApi';
+import type {
+  ExamCategoryRecord,
+  ExamDifficulty,
+  ExamSubjectRecord,
+  ExamVerificationStatus,
+  ImportRowValidation,
+  QuestionBankRecord,
+  QuestionType,
+} from '../shared/examEngine';
+
+type SubTab = 'bank' | 'import' | 'verify';
+
+const STATUS_BADGE: Record<ExamVerificationStatus, string> = {
+  draft: 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100',
+  pending_review: 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200',
+  verified: 'bg-blue-100 text-blue-900 dark:bg-blue-900/40 dark:text-blue-200',
+  published: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200',
+  rejected: 'bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200',
+};
+
+const SAMPLE_CSV = `question_type,subject,topic,difficulty,question_text,option_a,option_b,option_c,option_d,correct_answer,explanation,source_reference,exam_year
+single_mcq,Mathematics,Algebra,medium,"If x + 1/x = 4, what is x² + 1/x²?",12,14,16,18,B,"Squaring both sides gives x² + 2 + 1/x² = 16, so x² + 1/x² = 14.",NCERT Class 10 Algebra,2024`;
 
 export const AdminQuestionBankPanel: React.FC<{
-  onOpenMockTests: () => void;
+  onOpenMockTests?: () => void;
 }> = ({ onOpenMockTests }) => {
-  const { mockTests } = useStore();
-  const [query, setQuery] = useState('');
-  const [examFilter, setExamFilter] = useState('all');
-  const [difficultyFilter, setDifficultyFilter] = useState('all');
+  const [subTab, setSubTab] = useState<SubTab>('bank');
+  const [categories, setCategories] = useState<ExamCategoryRecord[]>([]);
+  const [subjects, setSubjects] = useState<ExamSubjectRecord[]>([]);
+  const [items, setItems] = useState<QuestionBankRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; msg: string } | null>(null);
 
-  const allRows = useMemo(() => {
-    return mockTests.flatMap((test) =>
-      test.questions.map((q) => ({
-        ...q,
-        testId: test.id,
-        testTitle: test.title,
-        examCategory: test.examCategory,
-        published: test.published,
-      }))
-    );
-  }, [mockTests]);
+  // Filters
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState('all');
+  const [diffFilter, setDiffFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  const categories = useMemo(() => {
-    return Array.from(new Set(mockTests.map((t) => t.examCategory))).sort();
-  }, [mockTests]);
+  // Modal editor
+  const [editing, setEditing] = useState<Partial<QuestionBankRecord> | null>(null);
+  const [savingQ, setSavingQ] = useState(false);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return allRows.filter((row) => {
-      if (examFilter !== 'all' && row.examCategory !== examFilter) return false;
-      if (difficultyFilter !== 'all' && row.difficulty !== difficultyFilter) return false;
-      if (
-        q &&
-        !row.question.toLowerCase().includes(q) &&
-        !row.subject.toLowerCase().includes(q) &&
-        !row.testTitle.toLowerCase().includes(q)
-      ) {
-        return false;
+  // Bulk import
+  const [impFormat, setImpFormat] = useState<'csv' | 'json'>('csv');
+  const [impData, setImpData] = useState(SAMPLE_CSV);
+  const [impCatId, setImpCatId] = useState('');
+  const [impTargetStatus, setImpTargetStatus] = useState<'draft' | 'pending_review'>('pending_review');
+  const [impPreview, setImpPreview] = useState<{
+    summary: { totalRows: number; validCount: number; warningCount: number; duplicateCount: number; errorCount: number };
+    preview: ImportRowValidation[];
+  } | null>(null);
+
+  // Verification / Rescore
+  const [verifyTarget, setVerifyTarget] = useState<QuestionBankRecord | null>(null);
+  const [vAnswer, setVAnswer] = useState(false);
+  const [vExpl, setVExpl] = useState(false);
+  const [vSource, setVSource] = useState(false);
+  const [vHuman, setVHuman] = useState(false);
+  const [vNotes, setVNotes] = useState('');
+  const [rescoreReason, setRescoreReason] = useState('');
+
+  const loadMeta = useCallback(async () => {
+    const meta = await adminFetchExamMeta();
+    setCategories(meta.categories.filter((c) => !c.deletedAt));
+    setSubjects(meta.subjects);
+    if (!impCatId && meta.categories[0]) setImpCatId(meta.categories[0].id);
+  }, [impCatId]);
+
+  const loadQuestions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await adminFetchQuestions({
+        page,
+        pageSize: 20,
+        search,
+        examCategoryId: catFilter,
+        difficulty: diffFilter,
+        status: subTab === 'verify' && statusFilter === 'all' ? 'all' : statusFilter,
+      });
+      if (res.ok) {
+        setItems(res.items || []);
+        setTotal(res.total || 0);
+        setTotalPages(res.totalPages || 1);
       }
-      return true;
+    } finally {
+      setLoading(false);
+    }
+  }, [page, search, catFilter, diffFilter, statusFilter, subTab]);
+
+  useEffect(() => {
+    void loadMeta();
+  }, [loadMeta]);
+
+  useEffect(() => {
+    void loadQuestions();
+  }, [loadQuestions]);
+
+  const flash = (kind: 'ok' | 'err', msg: string) => {
+    setFeedback({ kind, msg });
+    window.setTimeout(() => setFeedback(null), 5000);
+  };
+
+  const openNewQuestion = () => {
+    setEditing({
+      examCategoryId: categories[0]?.id || '',
+      subjectName: subjects[0]?.name || 'General Knowledge',
+      questionType: 'single_mcq',
+      questionText: '',
+      options: [
+        { id: 'o0', index: 0, text: '', isCorrect: true },
+        { id: 'o1', index: 1, text: '', isCorrect: false },
+        { id: 'o2', index: 2, text: '', isCorrect: false },
+        { id: 'o3', index: 3, text: '', isCorrect: false },
+      ],
+      explanation: '',
+      difficulty: 'medium',
+      positiveMarks: 1,
+      negativeMarks: 0.25,
+      language: 'English',
+      sourceReference: '',
+      tags: [],
+      verificationStatus: 'pending_review',
     });
-  }, [allRows, query, examFilter, difficultyFilter]);
+  };
+
+  const saveQuestion = async () => {
+    if (!editing) return;
+    setSavingQ(true);
+    try {
+      const payload = {
+        ...editing,
+        tags: Array.isArray(editing.tags)
+          ? editing.tags
+          : String(editing.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
+      };
+      const res = editing.id
+        ? await adminUpdateQuestion(editing.id, payload)
+        : await adminCreateQuestion(payload);
+      if (!res.ok) {
+        flash('err', res.error || 'Could not save question.');
+        return;
+      }
+      flash('ok', editing.id ? 'Question updated & revision logged.' : 'Question added to bank (Draft / Pending Review).');
+      setEditing(null);
+      await loadQuestions();
+    } finally {
+      setSavingQ(false);
+    }
+  };
+
+  const handleImportPreview = async () => {
+    const res = await adminImportPreview({
+      format: impFormat,
+      data: impData,
+      examCategoryId: impCatId || categories[0]?.id || '',
+      targetStatus: impTargetStatus,
+    });
+    if (!res.ok || !res.summary || !res.preview) {
+      flash('err', res.error || 'Failed to parse import file.');
+      return;
+    }
+    setImpPreview({ summary: res.summary, preview: res.preview });
+  };
+
+  const handleImportCommit = async () => {
+    const res = await adminImportCommit({
+      format: impFormat,
+      data: impData,
+      examCategoryId: impCatId || categories[0]?.id || '',
+      targetStatus: impTargetStatus,
+      includeWarnings: true,
+    });
+    if (!res.ok) {
+      flash('err', res.error || 'Import commit failed.');
+      return;
+    }
+    flash('ok', `Imported ${res.importedCount} question(s) as "${res.forcedStatus}". Skipped ${res.skippedDuplicates} duplicates and ${res.skippedErrors} errors.`);
+    setImpPreview(null);
+    setSubTab('verify');
+    await loadQuestions();
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.json')) setImpFormat('json');
+    else setImpFormat('csv');
+    const reader = new FileReader();
+    reader.onload = () => setImpData(String(reader.result || ''));
+    reader.readAsText(file);
+  };
+
+  const openVerify = (q: QuestionBankRecord) => {
+    setVerifyTarget(q);
+    setVAnswer(q.answerVerified);
+    setVExpl(q.explanationVerified);
+    setVSource(q.sourceVerified);
+    setVHuman(q.factualReviewByHuman);
+    setVNotes(q.reviewerNotes || '');
+    setRescoreReason('');
+  };
+
+  const submitVerify = async (status: ExamVerificationStatus) => {
+    if (!verifyTarget) return;
+    const res = await adminVerifyQuestion(verifyTarget.id, {
+      status,
+      answerVerified: vAnswer,
+      explanationVerified: vExpl,
+      sourceVerified: vSource,
+      factualReviewByHuman: vHuman,
+      reviewerNotes: vNotes,
+    });
+    if (!res.ok) {
+      flash('err', res.error || 'Verification update failed.');
+      return;
+    }
+    flash('ok', `Question ${verifyTarget.questionCode} marked "${status}".`);
+    setVerifyTarget(null);
+    await loadQuestions();
+  };
+
+  const submitRescore = async () => {
+    if (!verifyTarget) return;
+    const res = await adminRescoreQuestion(verifyTarget.id, rescoreReason);
+    if (!res.ok) {
+      flash('err', res.error || 'Rescore failed.');
+      return;
+    }
+    flash('ok', `Audited rescore complete across ${res.rescoredAttempts} attempt(s).`);
+    setRescoreReason('');
+  };
+
+  const handleBatchVerify = async (status: ExamVerificationStatus) => {
+    if (selectedIds.length === 0) return;
+    const res = await adminBatchVerifyQuestions(selectedIds, status, status === 'verified' || status === 'published');
+    if (!res.ok) {
+      flash('err', res.error || 'Batch update failed.');
+      return;
+    }
+    flash('ok', `Updated ${res.updated} question(s) to "${status}".`);
+    setSelectedIds([]);
+    await loadQuestions();
+  };
+
+  const exportCsv = () => {
+    const a = document.createElement('a');
+    a.href = '/api/admin/exams/questions/export?format=csv';
+    a.download = 'netdigital-question-bank.csv';
+    a.click();
+  };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
         <div className="flex items-start gap-3">
           <FileQuestion className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
           <div>
             <h2 className="font-editorial text-lg font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-              Question Bank ({allRows.length} MCQs)
+              Centralized Question Bank ({total})
             </h2>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-              Unified read-only index of every question across {mockTests.length} mock tests. Add or bulk-import questions via CSV in Mock Tests.
+              Supports Single MCQ, Multiple-Answer, Numerical, Passage & Image questions, multilingual Unicode & equations. All imported items require human verification before publishing.
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onOpenMockTests}
-          className="inline-flex min-h-[42px] items-center gap-2 bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]"
-        >
-          <span>Manage in Mock Tests</span>
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
-
-      {/* Filters */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
-        <div className="sm:col-span-2 relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search question prompt, subject, or test..."
-            className="min-h-[42px] w-full border border-[#0B132B]/20 bg-[#FAF9F6] pl-9 pr-3 text-xs dark:border-white/20 dark:bg-[#0B132B]"
-          />
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={openNewQuestion}
+            className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#0B132B] px-3.5 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add Question
+          </button>
+          <button
+            type="button"
+            onClick={exportCsv}
+            className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#0B132B]/20 px-3 text-xs font-medium hover:bg-[#0B132B]/5 dark:border-white/20"
+          >
+            <Download className="h-3.5 w-3.5" /> Export CSV
+          </button>
+          {onOpenMockTests && (
+            <button
+              type="button"
+              onClick={onOpenMockTests}
+              className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#D4AF37] px-3 text-xs font-medium text-[#8C6D14] hover:bg-[#D4AF37]/10 dark:text-[#D4AF37]"
+            >
+              Mock Tests & Generator
+            </button>
+          )}
         </div>
-        <select
-          value={examFilter}
-          onChange={(e) => setExamFilter(e.target.value)}
-          className="min-h-[42px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 text-xs dark:border-white/20 dark:bg-[#0B132B]"
-        >
-          <option value="all">All Exam Categories</option>
-          {categories.map((c) => (
-            <option key={c} value={c}>{c}</option>
-          ))}
-        </select>
-        <select
-          value={difficultyFilter}
-          onChange={(e) => setDifficultyFilter(e.target.value)}
-          className="min-h-[42px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 text-xs dark:border-white/20 dark:bg-[#0B132B]"
-        >
-          <option value="all">All Difficulties</option>
-          <option value="easy">Easy</option>
-          <option value="medium">Medium</option>
-          <option value="hard">Hard</option>
-        </select>
       </div>
 
-      <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
-        <table className="w-full min-w-[760px] text-left text-xs">
-          <thead className="border-b border-[#0B132B]/10 bg-[#FAF9F6] text-[#64748B] dark:border-white/10 dark:bg-[#0B132B]">
-            <tr>
-              <th className="px-4 py-3 font-medium">Question Prompt</th>
-              <th className="px-4 py-3 font-medium">Exam / Test</th>
-              <th className="px-4 py-3 font-medium">Subject</th>
-              <th className="px-4 py-3 font-medium">Answer</th>
-              <th className="px-4 py-3 font-medium">Difficulty</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-            {filtered.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-[#64748B]">
-                  No questions match your current filters.
-                </td>
-              </tr>
-            ) : (
-              filtered.map((row) => (
-                <tr key={`${row.testId}-${row.id}`}>
-                  <td className="max-w-md px-4 py-3 font-medium text-[#0B132B] dark:text-[#FAF9F6]">
-                    {row.question}
-                  </td>
-                  <td className="px-4 py-3 text-[#64748B] dark:text-[#CBD5E1]">
-                    <div className="font-medium text-[#0B132B] dark:text-[#E6DFCE]">{row.testTitle}</div>
-                    <div className="text-[11px]">{row.examCategory}</div>
-                  </td>
-                  <td className="px-4 py-3 text-[#64748B] dark:text-[#CBD5E1]">{row.subject}</td>
-                  <td className="px-4 py-3 font-mono font-semibold text-[#8C6D14] dark:text-[#D4AF37]">
-                    {String.fromCharCode(65 + row.answerIndex)}
-                  </td>
-                  <td className="px-4 py-3 capitalize">{row.difficulty}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+      {feedback && (
+        <div className={`border px-4 py-3 text-xs font-medium ${feedback.kind === 'ok' ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200' : 'border-rose-300 bg-rose-50 text-rose-900 dark:bg-rose-950/50 dark:text-rose-200'}`}>
+          {feedback.msg}
+        </div>
+      )}
+
+      {/* Sub-tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-[#0B132B]/10 pb-2 dark:border-white/10">
+        {([
+          ['bank', 'Question Bank'],
+          ['import', 'Bulk Import (CSV / JSON)'],
+          ['verify', 'Verification Centre'],
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`px-4 py-2 text-xs font-semibold transition ${
+              subTab === id
+                ? 'bg-[#0B132B] text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]'
+                : 'text-[#64748B] hover:bg-[#0B132B]/5 dark:text-[#94A3B8]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
+
+      {/* BULK IMPORT WIZARD */}
+      {subTab === 'import' && (
+        <div className="space-y-4 border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-sm text-[#0B132B] dark:text-[#FAF9F6]">
+                CSV / JSON Bulk Import with Duplicate & Validation Preview
+              </h3>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Imported questions are always forced to Draft or Pending Review — never auto-published.
+              </p>
+            </div>
+            <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border border-[#0B132B]/20 px-3 text-xs font-medium hover:bg-[#0B132B]/5 dark:border-white/20">
+              <Upload className="h-3.5 w-3.5" /> Load File (.csv / .json)
+              <input type="file" accept=".csv,.json,text/csv,application/json" onChange={handleFileUpload} className="hidden" />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <select value={impFormat} onChange={(e) => setImpFormat(e.target.value as 'csv' | 'json')} className="min-h-[40px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 text-xs dark:border-white/20 dark:bg-[#0B132B]">
+              <option value="csv">Format: CSV</option>
+              <option value="json">Format: JSON Array</option>
+            </select>
+            <select value={impCatId} onChange={(e) => setImpCatId(e.target.value)} className="min-h-[40px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 text-xs dark:border-white/20 dark:bg-[#0B132B]">
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+            <select value={impTargetStatus} onChange={(e) => setImpTargetStatus(e.target.value as 'draft' | 'pending_review')} className="min-h-[40px] border border-[#0B132B]/20 bg-[#FAF9F6] px-3 text-xs dark:border-white/20 dark:bg-[#0B132B]">
+              <option value="pending_review">Import as: Pending Review</option>
+              <option value="draft">Import as: Draft</option>
+            </select>
+          </div>
+
+          <textarea
+            rows={8}
+            value={impData}
+            onChange={(e) => setImpData(e.target.value)}
+            className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] p-3 font-mono text-[11px] dark:border-white/20 dark:bg-[#0B132B]"
+            placeholder="Paste CSV rows with header or JSON array..."
+          />
+
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={handleImportPreview} className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
+              Preview & Validate
+            </button>
+            {impPreview && (impPreview.summary.validCount + impPreview.summary.warningCount) > 0 && (
+              <button type="button" onClick={handleImportCommit} className="inline-flex min-h-[40px] items-center gap-1.5 bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Commit {impPreview.summary.validCount + impPreview.summary.warningCount} Safe Row(s)
+              </button>
+            )}
+          </div>
+
+          {impPreview && (
+            <div className="space-y-3 border-t border-[#0B132B]/10 pt-4 dark:border-white/10">
+              <div className="flex flex-wrap gap-3 text-xs font-semibold">
+                <span className="text-emerald-700 dark:text-emerald-300">Valid: {impPreview.summary.validCount}</span>
+                <span className="text-amber-700 dark:text-amber-300">Warnings: {impPreview.summary.warningCount}</span>
+                <span className="text-blue-700 dark:text-blue-300">Duplicates: {impPreview.summary.duplicateCount}</span>
+                <span className="text-rose-700 dark:text-rose-300">Errors: {impPreview.summary.errorCount}</span>
+              </div>
+              <div className="max-h-72 overflow-y-auto border border-[#0B132B]/10 dark:border-white/10">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-[#FAF9F6] dark:bg-[#0B132B]">
+                    <tr>
+                      <th className="px-3 py-2">Row</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2">Prompt</th>
+                      <th className="px-3 py-2">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                    {impPreview.preview.map((r) => (
+                      <tr key={r.rowIndex}>
+                        <td className="px-3 py-2 font-mono">{r.rowIndex}</td>
+                        <td className="px-3 py-2 capitalize font-semibold">{r.status}</td>
+                        <td className="px-3 py-2 max-w-xs truncate">{r.normalized?.questionText || String(r.raw.question_text || r.raw.question || '—')}</td>
+                        <td className="px-3 py-2 text-[#64748B]">
+                          {[...r.errors, ...r.warnings].join(' | ') || 'OK'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* BANK & VERIFICATION TABLE */}
+      {(subTab === 'bank' || subTab === 'verify') && (
+        <>
+          <div className="grid grid-cols-1 gap-3 border border-[#0B132B]/10 bg-white p-4 sm:grid-cols-5 dark:border-white/10 dark:bg-[#0E1833]">
+            <div className="relative sm:col-span-2">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                placeholder="Search code, prompt, subject, tag..."
+                className="min-h-[40px] w-full border border-[#0B132B]/20 bg-[#FAF9F6] pl-9 pr-3 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+              />
+            </div>
+            <select value={catFilter} onChange={(e) => { setCatFilter(e.target.value); setPage(1); }} className="min-h-[40px] border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 text-xs dark:border-white/20 dark:bg-[#0B132B]">
+              <option value="all">All Exams</option>
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <select value={diffFilter} onChange={(e) => { setDiffFilter(e.target.value); setPage(1); }} className="min-h-[40px] border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 text-xs dark:border-white/20 dark:bg-[#0B132B]">
+              <option value="all">All Difficulties</option>
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+            <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className="min-h-[40px] border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 text-xs dark:border-white/20 dark:bg-[#0B132B]">
+              <option value="all">All Statuses</option>
+              <option value="draft">Draft</option>
+              <option value="pending_review">Pending Review</option>
+              <option value="verified">Verified</option>
+              <option value="published">Published</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+
+          {selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-4 py-2.5 text-xs">
+              <span className="font-semibold">{selectedIds.length} selected</span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => handleBatchVerify('verified')} className="bg-blue-700 px-3 py-1.5 font-semibold text-white">Batch Verify (Human Approved)</button>
+                <button type="button" onClick={() => handleBatchVerify('published')} className="bg-emerald-700 px-3 py-1.5 font-semibold text-white">Batch Publish</button>
+                <button type="button" onClick={() => setSelectedIds([])} className="border px-3 py-1.5">Clear</button>
+              </div>
+            </div>
+          )}
+
+          <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+            <table className="w-full min-w-[900px] text-left text-xs">
+              <thead className="border-b border-[#0B132B]/10 bg-[#FAF9F6] text-[#64748B] dark:border-white/10 dark:bg-[#0B132B]">
+                <tr>
+                  <th className="w-8 px-3 py-3">
+                    <input
+                      type="checkbox"
+                      checked={items.length > 0 && selectedIds.length === items.length}
+                      onChange={(e) => setSelectedIds(e.target.checked ? items.map((i) => i.id) : [])}
+                    />
+                  </th>
+                  <th className="px-3 py-3">Code / Type</th>
+                  <th className="px-3 py-3">Question</th>
+                  <th className="px-3 py-3">Subject / Diff</th>
+                  <th className="px-3 py-3">Marks</th>
+                  <th className="px-3 py-3">Status</th>
+                  <th className="px-3 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                {loading ? (
+                  <tr><td colSpan={7} className="px-4 py-8 text-center text-[#64748B]">Loading question bank…</td></tr>
+                ) : items.length === 0 ? (
+                  <tr><td colSpan={7} className="px-4 py-8 text-center text-[#64748B]">No questions match your filter.</td></tr>
+                ) : items.map((q) => (
+                  <tr key={q.id}>
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(q.id)}
+                        onChange={(e) =>
+                          setSelectedIds((prev) => e.target.checked ? [...prev, q.id] : prev.filter((id) => id !== q.id))
+                        }
+                      />
+                    </td>
+                    <td className="px-3 py-3 font-mono text-[11px]">
+                      <div className="font-semibold text-[#0B132B] dark:text-[#D4AF37]">{q.questionCode}</div>
+                      <div className="text-[#64748B]">{q.questionType}</div>
+                    </td>
+                    <td className="max-w-sm px-3 py-3">
+                      <div className="line-clamp-2 font-medium text-[#0B132B] dark:text-[#FAF9F6]">{q.questionText}</div>
+                      {q.sourceReference && <div className="mt-0.5 text-[10px] text-[#64748B] truncate">Src: {q.sourceReference}</div>}
+                    </td>
+                    <td className="px-3 py-3">
+                      <div>{q.subjectName}</div>
+                      <div className="text-[10px] capitalize text-[#64748B]">{q.difficulty} · v{q.version}</div>
+                    </td>
+                    <td className="px-3 py-3 font-mono text-[11px]">+{q.positiveMarks} / -{q.negativeMarks}</td>
+                    <td className="px-3 py-3">
+                      <span className={`inline-block px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_BADGE[q.verificationStatus]}`}>
+                        {q.verificationStatus.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <button type="button" title="Verify / Review" onClick={() => openVerify(q)} className="border border-[#D4AF37]/40 p-1.5 text-[#8C6D14] hover:bg-[#D4AF37]/10 dark:text-[#D4AF37]">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                        </button>
+                        <button type="button" title="Edit" onClick={() => setEditing(q)} className="border border-[#0B132B]/15 p-1.5 hover:bg-[#0B132B]/5 dark:border-white/20">
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title={q.deletedAt ? 'Restore' : 'Delete'}
+                          onClick={async () => {
+                            await adminQuestionAction(q.id, q.deletedAt ? 'restore' : 'delete');
+                            await loadQuestions();
+                          }}
+                          className="border border-[#0B132B]/15 p-1.5 text-rose-700 hover:bg-rose-50 dark:border-white/20 dark:text-rose-300"
+                        >
+                          {q.deletedAt ? <RotateCcw className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex items-center justify-between text-xs text-[#64748B]">
+            <span>Page {page} of {totalPages} ({total} questions)</span>
+            <div className="flex gap-2">
+              <button disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="border px-3 py-1 disabled:opacity-40">Prev</button>
+              <button disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)} className="border px-3 py-1 disabled:opacity-40">Next</button>
+              <button onClick={() => void loadQuestions()} className="inline-flex items-center gap-1 border px-2.5 py-1"><RefreshCw className="h-3 w-3" /> Refresh</button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* CREATE / EDIT QUESTION MODAL */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto border border-[#0B132B]/20 bg-white p-6 dark:border-white/20 dark:bg-[#0E1833] space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-editorial text-lg font-semibold">{editing.id ? 'Edit Question' : 'Add Question to Bank'}</h3>
+              <button type="button" onClick={() => setEditing(null)}><X className="h-5 w-5" /></button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+              <select value={editing.examCategoryId || ''} onChange={(e) => setEditing({ ...editing, examCategoryId: e.target.value })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <select value={editing.questionType || 'single_mcq'} onChange={(e) => setEditing({ ...editing, questionType: e.target.value as QuestionType })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                <option value="single_mcq">Single MCQ</option>
+                <option value="multiple_mcq">Multiple Answer</option>
+                <option value="numerical">Numerical</option>
+                <option value="passage">Passage-Based</option>
+                <option value="image_mcq">Image-Based MCQ</option>
+              </select>
+              <select value={editing.difficulty || 'medium'} onChange={(e) => setEditing({ ...editing, difficulty: e.target.value as ExamDifficulty })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                <option value="easy">Easy</option>
+                <option value="medium">Medium</option>
+                <option value="hard">Hard</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+              <input placeholder="Subject" value={editing.subjectName || ''} onChange={(e) => setEditing({ ...editing, subjectName: e.target.value })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <input placeholder="Topic" value={editing.topicName || ''} onChange={(e) => setEditing({ ...editing, topicName: e.target.value })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <input placeholder="Language" value={editing.language || 'English'} onChange={(e) => setEditing({ ...editing, language: e.target.value })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </div>
+            {editing.questionType === 'passage' && (
+              <textarea rows={3} placeholder="Reading passage / context..." value={editing.passageText || ''} onChange={(e) => setEditing({ ...editing, passageText: e.target.value })} className="w-full border p-2.5 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            )}
+            <textarea rows={3} placeholder="Question prompt (Unicode & math symbols supported: √, π, x², ≤, বাংলা, Kokborok)..." value={editing.questionText || ''} onChange={(e) => setEditing({ ...editing, questionText: e.target.value })} className="w-full border p-2.5 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            <input placeholder="Optional Question Image URL (https://... or /api/media/...)" value={editing.questionImageUrl || ''} onChange={(e) => setEditing({ ...editing, questionImageUrl: e.target.value })} className="min-h-[38px] w-full border px-2.5 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
+
+            {editing.questionType === 'numerical' ? (
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <input type="number" step="any" placeholder="Correct Numerical Answer" value={editing.numericalAnswer ?? ''} onChange={(e) => setEditing({ ...editing, numericalAnswer: Number(e.target.value) })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+                <input type="number" step="any" placeholder="Tolerance (e.g. 0.01)" value={editing.numericalTolerance ?? 0} onChange={(e) => setEditing({ ...editing, numericalTolerance: Number(e.target.value) })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold text-[#64748B]">Answer Options (check correct option{editing.questionType === 'multiple_mcq' ? 's' : ''})</p>
+                {(editing.options || []).map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type={editing.questionType === 'multiple_mcq' ? 'checkbox' : 'radio'}
+                      name="correctOpt"
+                      checked={opt.isCorrect}
+                      onChange={(e) => {
+                        const next = (editing.options || []).map((o, i) =>
+                          editing.questionType === 'multiple_mcq'
+                            ? i === idx ? { ...o, isCorrect: e.target.checked } : o
+                            : { ...o, isCorrect: i === idx }
+                        );
+                        setEditing({ ...editing, options: next });
+                      }}
+                    />
+                    <span className="w-5 font-mono text-xs font-semibold">{String.fromCharCode(65 + idx)}</span>
+                    <input
+                      value={opt.text}
+                      onChange={(e) => {
+                        const next = [...(editing.options || [])];
+                        next[idx] = { ...next[idx], text: e.target.value };
+                        setEditing({ ...editing, options: next });
+                      }}
+                      placeholder={`Option ${String.fromCharCode(65 + idx)}`}
+                      className="min-h-[36px] flex-1 border px-2.5 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <textarea rows={2} placeholder="Detailed explanation..." value={editing.explanation || ''} onChange={(e) => setEditing({ ...editing, explanation: e.target.value })} className="w-full border p-2.5 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 text-xs">
+              <input type="number" step="0.25" placeholder="+Marks" value={editing.positiveMarks ?? 1} onChange={(e) => setEditing({ ...editing, positiveMarks: Number(e.target.value) })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <input type="number" step="0.05" placeholder="-Marks" value={editing.negativeMarks ?? 0.25} onChange={(e) => setEditing({ ...editing, negativeMarks: Number(e.target.value) })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <input type="number" placeholder="Exam Year" value={editing.examYear ?? ''} onChange={(e) => setEditing({ ...editing, examYear: e.target.value ? Number(e.target.value) : null })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <input placeholder="Source Reference" value={editing.sourceReference || ''} onChange={(e) => setEditing({ ...editing, sourceReference: e.target.value })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditing(null)} className="border px-4 py-2 text-xs">Cancel</button>
+              <button type="button" disabled={savingQ} onClick={saveQuestion} className="bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] disabled:opacity-50 dark:bg-[#D4AF37] dark:text-[#0B132B]">
+                {savingQ ? 'Saving…' : 'Save Question'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* VERIFICATION & AUDITED RESCORE MODAL */}
+      {verifyTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto border border-[#0B132B]/20 bg-white p-6 dark:border-white/20 dark:bg-[#0E1833] space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-editorial text-lg font-semibold">Verify {verifyTarget.questionCode}</h3>
+              <button type="button" onClick={() => setVerifyTarget(null)}><X className="h-5 w-5" /></button>
+            </div>
+            <div className="border bg-[#FAF9F6] p-3 text-xs dark:bg-[#0B132B]">
+              <p className="font-medium">{verifyTarget.questionText}</p>
+              <p className="mt-1 text-[#64748B]">Explanation: {verifyTarget.explanation || 'Missing'}</p>
+              <p className="mt-0.5 text-[#64748B]">Source: {verifyTarget.sourceReference || 'Not cited'}</p>
+            </div>
+            <div className="space-y-2 text-xs">
+              <label className="flex items-center gap-2"><input type="checkbox" checked={vAnswer} onChange={(e) => setVAnswer(e.target.checked)} /> Answer key checked</label>
+              <label className="flex items-center gap-2"><input type="checkbox" checked={vExpl} onChange={(e) => setVExpl(e.target.checked)} /> Explanation reviewed</label>
+              <label className="flex items-center gap-2"><input type="checkbox" checked={vSource} onChange={(e) => setVSource(e.target.checked)} /> Source citation verified</label>
+              <label className="flex items-center gap-2 font-semibold text-[#8C6D14] dark:text-[#D4AF37]">
+                <input type="checkbox" checked={vHuman} onChange={(e) => setVHuman(e.target.checked)} /> I confirm human factual review (required for Verified / Published)
+              </label>
+            </div>
+            <textarea rows={2} placeholder="Reviewer notes..." value={vNotes} onChange={(e) => setVNotes(e.target.value)} className="w-full border p-2 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => submitVerify('verified')} className="bg-blue-700 px-3 py-2 text-xs font-semibold text-white">Approve (Verified)</button>
+              <button type="button" onClick={() => submitVerify('published')} className="bg-emerald-700 px-3 py-2 text-xs font-semibold text-white">Publish</button>
+              <button type="button" onClick={() => submitVerify('rejected')} className="bg-rose-700 px-3 py-2 text-xs font-semibold text-white">Reject / Request Fix</button>
+            </div>
+            <div className="border-t pt-3 space-y-2">
+              <p className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="h-3.5 w-3.5" /> Audited Rescore (if published answer key changed)
+              </p>
+              <div className="flex gap-2">
+                <input placeholder="Audit reason for rescore..." value={rescoreReason} onChange={(e) => setRescoreReason(e.target.value)} className="flex-1 border px-2.5 py-1.5 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
+                <button type="button" disabled={rescoreReason.trim().length < 5} onClick={submitRescore} className="bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Rescore Attempts</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

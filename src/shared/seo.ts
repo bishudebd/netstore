@@ -424,6 +424,19 @@ export function getRouteSeoMeta(
   if (route.page === 'mock-test') {
     const test = INITIAL_MOCK_TESTS.find((t) => t.slug === route.slug && t.published);
     if (!test) {
+      const validSlug = /^[a-z0-9][a-z0-9-]{1,120}$/.test(route.slug);
+      if (validSlug) {
+        return {
+          title: 'CBT Mock Test – NEToday Digital Store',
+          description: 'Take verified server-timed online CBT mock tests on NEToday Digital Store.',
+          canonicalUrl: `${baseUrl}/mock-test/${encodeURIComponent(route.slug)}`,
+          robots: 'index, follow',
+          ogType: 'website',
+          ogImage: defaultOgImage,
+          httpStatus: 200,
+          jsonLd: [organizationLd],
+        };
+      }
       return {
         title: 'Mock Test Not Found (404) – NEToday Digital Store',
         description: 'The requested online mock test could not be found.',

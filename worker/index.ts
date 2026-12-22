@@ -133,6 +133,22 @@ async function handleRazorpayWebhook(request: Request, env: Env): Promise<Respon
           notes?: { order_id?: string };
         };
       };
+      order?: {
+        entity?: {
+          id?: string;
+          amount_paid?: number;
+          currency?: string;
+          notes?: { order_id?: string };
+        };
+      };
+      refund?: {
+        entity?: {
+          id?: string;
+          payment_id?: string;
+          amount?: number;
+          status?: string;
+        };
+      };
     };
   };
   try {
@@ -143,6 +159,8 @@ async function handleRazorpayWebhook(request: Request, env: Env): Promise<Respon
 
   const eventType = parsed.event || 'unknown';
   const payment = parsed.payload?.payment?.entity;
+  const orderEntity = parsed.payload?.order?.entity;
+  const refundEntity = parsed.payload?.refund?.entity;
 
   // Idempotent event insert in Supabase
   if (isSupabaseConfigured(env) && eventId) {
@@ -159,8 +177,8 @@ async function handleRazorpayWebhook(request: Request, env: Env): Promise<Respon
       body: JSON.stringify({
         event_id: eventId,
         event_type: eventType,
-        razorpay_order_id: payment?.order_id || null,
-        razorpay_payment_id: payment?.id || null,
+        razorpay_order_id: payment?.order_id || orderEntity?.id || null,
+        razorpay_payment_id: payment?.id || refundEntity?.payment_id || null,
         payload: parsed,
         processed: false,
       }),
@@ -168,21 +186,22 @@ async function handleRazorpayWebhook(request: Request, env: Env): Promise<Respon
   }
 
   if (
-    eventType === 'payment.captured' &&
-    payment?.id &&
-    payment.order_id &&
-    typeof payment.amount === 'number' &&
-    payment.currency === 'INR'
+    (eventType === 'payment.captured' || eventType === 'order.paid') &&
+    (payment?.order_id || orderEntity?.id)
   ) {
-    const internalOrderId = payment.notes?.order_id;
-    if (isSupabaseConfigured(env) && internalOrderId) {
+    const rzpOrderId = payment?.order_id || orderEntity?.id || '';
+    const rzpPaymentId = payment?.id || '';
+    const amountPaise = typeof payment?.amount === 'number' ? payment.amount : orderEntity?.amount_paid;
+    const currency = payment?.currency || orderEntity?.currency || 'INR';
+    const internalOrderId = payment?.notes?.order_id || orderEntity?.notes?.order_id;
+    if (isSupabaseConfigured(env) && internalOrderId && rzpPaymentId && typeof amountPaise === 'number' && currency === 'INR') {
       const rpc = await supabaseRpc<{ ok: boolean; error?: string }>(env, 'confirm_captured_payment', {
         p_order_id: internalOrderId,
-        p_razorpay_order_id: payment.order_id,
-        p_razorpay_payment_id: payment.id,
-        p_amount_paise: payment.amount,
-        p_currency: payment.currency,
-        p_method: payment.method || 'razorpay',
+        p_razorpay_order_id: rzpOrderId,
+        p_razorpay_payment_id: rzpPaymentId,
+        p_amount_paise: amountPaise,
+        p_currency: currency,
+        p_method: payment?.method || 'razorpay',
       });
       if (!rpc.ok || !rpc.data?.ok) {
         return json({ ok: false, error: rpc.data?.error || rpc.error || 'Confirmation failed.' }, 409);
@@ -193,6 +212,38 @@ async function handleRazorpayWebhook(request: Request, env: Env): Promise<Respon
           body: JSON.stringify({ processed: true, processed_at: new Date().toISOString() }),
         });
       }
+    }
+  } else if (eventType === 'payment.failed' && payment?.order_id && isSupabaseConfigured(env)) {
+    // Out-of-order guard: only mark pending orders as failed, never downgrade paid orders
+    await supabaseRest(
+      env,
+      `orders?razorpay_order_id=eq.${encodeURIComponent(payment.order_id)}&status=eq.pending`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'failed', updated_at: new Date().toISOString() }),
+      }
+    );
+    if (eventId) {
+      await supabaseRest(env, `payment_events?event_id=eq.${encodeURIComponent(eventId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ processed: true, processed_at: new Date().toISOString() }),
+      });
+    }
+  } else if ((eventType === 'refund.processed' || eventType === 'refund.failed') && refundEntity?.id && isSupabaseConfigured(env)) {
+    const newStatus = eventType === 'refund.processed' ? 'processed' : 'failed';
+    await supabaseRest(
+      env,
+      `refunds?razorpay_refund_id=eq.${encodeURIComponent(refundEntity.id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status: newStatus, updated_at: new Date().toISOString() }),
+      }
+    );
+    if (eventId) {
+      await supabaseRest(env, `payment_events?event_id=eq.${encodeURIComponent(eventId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ processed: true, processed_at: new Date().toISOString() }),
+      });
     }
   }
 
@@ -489,6 +540,96 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
   // Raw-body Razorpay webhook verification
   if (path === '/api/webhooks/razorpay' && method === 'POST') {
     return handleRazorpayWebhook(request, env);
+  }
+
+  // Staff-gated Orders listing (Supabase parity)
+  if (path === '/api/admin/orders' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: true, orders: [], refunds: [], invoices: [], auditLogs: [] });
+    }
+    const status = url.searchParams.get('status') || 'all';
+    const filter = status !== 'all' ? `&status=eq.${encodeURIComponent(status)}` : '';
+    const ordersRes = await supabaseRest<Record<string, unknown>[]>(
+      env,
+      `orders?select=*${filter}&order=created_at.desc&limit=200`
+    );
+    const refundsRes = await supabaseRest<Record<string, unknown>[]>(
+      env,
+      'refunds?select=*&order=created_at.desc&limit=100'
+    );
+    return json({
+      ok: true,
+      orders: ordersRes.data || [],
+      refunds: refundsRes.data || [],
+      invoices: [],
+      auditLogs: [],
+    });
+  }
+
+  // Staff-gated Revenue Analytics (Supabase parity — real records only, no invented fees/settlements)
+  if (path === '/api/admin/revenue/analytics' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) {
+      return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    }
+    if (!isSupabaseConfigured(env)) {
+      return json({
+        ok: true,
+        analytics: {
+          grossRevenuePaise: 0,
+          discountTotalPaise: 0,
+          taxTotalPaise: 0,
+          refundedTotalPaise: 0,
+          netRevenuePaise: 0,
+          paidOrdersCount: 0,
+          failedOrdersCount: 0,
+          refundedOrdersCount: 0,
+          averageOrderValuePaise: 0,
+          gatewayFeesSynced: false,
+          settlementsSynced: false,
+          note: 'Connect Supabase to display live edge revenue analytics.',
+        },
+      });
+    }
+    const ordersRes = await supabaseRest<
+      {
+        status?: string;
+        subtotal_paise?: number;
+        discount_paise?: number;
+        tax_paise?: number;
+        total_paise?: number;
+        refunded_paise?: number;
+      }[]
+    >(env, 'orders?select=status,subtotal_paise,discount_paise,tax_paise,total_paise,refunded_paise&limit=2000');
+    const rows = ordersRes.data || [];
+    const paid = rows.filter((r) => r.status === 'paid' || r.status === 'captured' || r.status === 'partially_refunded' || r.status === 'refunded');
+    const gross = paid.reduce((s, r) => s + Number(r.total_paise || 0), 0);
+    const discounts = paid.reduce((s, r) => s + Number(r.discount_paise || 0), 0);
+    const tax = paid.reduce((s, r) => s + Number(r.tax_paise || 0), 0);
+    const refunded = paid.reduce((s, r) => s + Number(r.refunded_paise || 0), 0);
+    const failedCount = rows.filter((r) => r.status === 'failed').length;
+    const refundedCount = rows.filter((r) => r.status === 'refunded' || r.status === 'partially_refunded').length;
+    return json({
+      ok: true,
+      analytics: {
+        grossRevenuePaise: gross,
+        discountTotalPaise: discounts,
+        taxTotalPaise: tax,
+        refundedTotalPaise: refunded,
+        netRevenuePaise: Math.max(0, gross - refunded),
+        paidOrdersCount: paid.length,
+        failedOrdersCount: failedCount,
+        refundedOrdersCount: refundedCount,
+        averageOrderValuePaise: paid.length > 0 ? Math.round(gross / paid.length) : 0,
+        gatewayFeesSynced: false,
+        settlementsSynced: false,
+        note: 'Gateway fees and bank settlements are not auto-synced; reconcile against Razorpay Dashboard payouts.',
+      },
+    });
   }
 
   // Admin PDF source list & external HTTPS URL attachment (Supabase digital_files)
@@ -929,6 +1070,86 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return new Response(obj.body, { status: 200, headers });
   }
 
+  // Phase 4: CBT Examination Engine & Question Bank (Supabase-backed Worker parity)
+  if (path === '/api/exams/catalog' && method === 'GET') {
+    if (!isSupabaseConfigured(env)) return json({ ok: true, categories: [], tests: [], series: [] });
+    const [cats, tests, series] = await Promise.all([
+      supabaseRest<unknown[]>(env, 'exam_categories?deleted_at=is.null&is_active=eq.true&verification_status=eq.published&order=display_order.asc&limit=100'),
+      supabaseRest<unknown[]>(env, 'mock_tests?deleted_at=is.null&workflow_status=eq.published&select=id,slug,title,exam_category,description,duration_minutes,marks_per_question,negative_marks,difficulty,language,is_free,price_paise,test_type,qualifying_marks,result_release_mode,published_at&limit=100'),
+      supabaseRest<unknown[]>(env, 'test_series?deleted_at=is.null&verification_status=eq.published&limit=50'),
+    ]);
+    return json({
+      ok: true,
+      categories: cats.ok && cats.data ? cats.data : [],
+      tests: tests.ok && tests.data ? tests.data : [],
+      series: series.ok && series.data ? series.data : [],
+    });
+  }
+
+  if (path === '/api/exams/leaderboard' && method === 'GET') {
+    if (!isSupabaseConfigured(env)) return json({ ok: true, leaderboard: [], totalEligibleAttempts: 0 });
+    const mockTestId = url.searchParams.get('mockTestId') || '';
+    const filter = mockTestId ? `&mock_test_id=eq.${encodeURIComponent(mockTestId)}` : '';
+    const res = await supabaseRest<Array<{ obtained_marks: number; total_marks: number; accuracy_percent: number; completion_time_seconds: number; user_id: string; computed_at: string; mock_test_id: string }>>(
+      env,
+      `exam_results?select=obtained_marks,total_marks,accuracy_percent,completion_time_seconds,user_id,computed_at,mock_test_id${filter}&order=obtained_marks.desc,accuracy_percent.desc,completion_time_seconds.asc&limit=50`
+    );
+    const rows = res.ok && res.data ? res.data : [];
+    const total = rows.length;
+    const leaderboard = rows.map((r, i) => ({
+      rank: i + 1,
+      percentile: total <= 1 ? 100 : Number((((total - (i + 1)) / (total - 1)) * 100).toFixed(2)),
+      anonymizedId: `ND-${String(r.user_id || '').slice(-4).toUpperCase().padStart(4, '0')}`,
+      displayName: `Aspirant (${String(r.user_id || '').slice(-4).toUpperCase().padStart(4, '0')})`,
+      mockTestId: r.mock_test_id,
+      obtainedMarks: Number(r.obtained_marks),
+      totalMarks: Number(r.total_marks),
+      accuracyPercent: Number(r.accuracy_percent),
+      completionTimeSeconds: Number(r.completion_time_seconds),
+      submittedAt: r.computed_at,
+    }));
+    return json({ ok: true, leaderboard, totalEligibleAttempts: total });
+  }
+
+  if (path === '/api/admin/exams/questions' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, items: [], total: 0, page: 1, pageSize: 25, totalPages: 1 });
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') || 25)));
+    const offset = (page - 1) * pageSize;
+    const res = await supabaseRest<unknown[]>(
+      env,
+      `question_bank?deleted_at=is.null&order=created_at.desc&limit=${pageSize}&offset=${offset}`
+    );
+    return json({ ok: true, items: res.ok && res.data ? res.data : [], page, pageSize });
+  }
+
+  if (path === '/api/admin/exams/analytics' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, analytics: { totalQuestions: 0, verifiedQuestions: 0, totalTests: 0, publishedTests: 0, totalAttempts: 0, completedAttempts: 0 } });
+    const [qs, ts, atts] = await Promise.all([
+      supabaseRest<Array<{ verification_status: string }>>(env, 'question_bank?deleted_at=is.null&select=verification_status&limit=5000'),
+      supabaseRest<Array<{ workflow_status: string }>>(env, 'mock_tests?deleted_at=is.null&select=workflow_status&limit=1000'),
+      supabaseRest<Array<{ status: string }>>(env, 'exam_attempts?select=status&limit=5000'),
+    ]);
+    const qList = qs.data || [];
+    const tList = ts.data || [];
+    const aList = atts.data || [];
+    return json({
+      ok: true,
+      analytics: {
+        totalQuestions: qList.length,
+        verifiedQuestions: qList.filter((q) => q.verification_status === 'verified' || q.verification_status === 'published').length,
+        totalTests: tList.length,
+        publishedTests: tList.filter((t) => t.workflow_status === 'published').length,
+        totalAttempts: aList.length,
+        completedAttempts: aList.filter((a) => a.status !== 'active').length,
+      },
+    });
+  }
+
   // Secure Direct Upload URL for Admins (large PDFs bypass Worker memory limits)
   if (path === '/api/storage/upload-url' && method === 'POST') {
     const user = await verifySupabaseUser(request, env);
@@ -1132,13 +1353,75 @@ async function runScheduledTasks(cronExpr: string, env: Env): Promise<Record<str
     });
   }
 
-  // Pending Emails Batch (every 30 mins, max 10 emails per tick for free-tier safety)
+  // Pending Emails Batch + Scheduled Exam Publications (every 30 mins, idempotent)
   if (cronExpr === '*/30 * * * *' || cronExpr === 'manual') {
     const queued = await supabaseRest<{ id: string; recipient: string; subject: string }[]>(
       env,
       'email_logs?status=eq.queued&retries=lt.3&select=id,recipient,subject&limit=10'
     );
     summary.pendingEmailsChecked = queued.data?.length || 0;
+
+    // Due scheduled mock tests / daily quizzes (Asia/Kolkata UTC-converted schedule)
+    const nowIso = new Date().toISOString();
+    const dueJobs = await supabaseRest<Array<{ id: string; mock_test_id: string | null; title: string }>>(
+      env,
+      `scheduled_publications?status=eq.pending&scheduled_for_utc=lte.${encodeURIComponent(nowIso)}&select=id,mock_test_id,title&limit=10`
+    );
+    let publishedExams = 0;
+    let skippedExams = 0;
+    for (const job of dueJobs.data || []) {
+      if (!job.mock_test_id) {
+        await supabaseRest(env, `scheduled_publications?id=eq.${encodeURIComponent(job.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'failed', message: 'Missing mock_test_id.', executed_at: nowIso }),
+        });
+        continue;
+      }
+      const qRes = await supabaseRest<Array<{ question_id: string }>>(
+        env,
+        `mock_test_questions?mock_test_id=eq.${encodeURIComponent(job.mock_test_id)}&select=question_id&limit=1`
+      );
+      if (!qRes.data || qRes.data.length === 0) {
+        skippedExams += 1;
+        await supabaseRest(env, `scheduled_publications?id=eq.${encodeURIComponent(job.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'skipped_no_questions',
+            message: 'Skipped: no verified questions linked to this scheduled test.',
+            executed_at: nowIso,
+          }),
+        });
+        continue;
+      }
+      const tRes = await supabaseRest<Array<{ workflow_status: string }>>(
+        env,
+        `mock_tests?id=eq.${encodeURIComponent(job.mock_test_id)}&select=workflow_status&limit=1`
+      );
+      const tStatus = tRes.data?.[0]?.workflow_status;
+      if (tStatus !== 'verified' && tStatus !== 'published') {
+        skippedExams += 1;
+        await supabaseRest(env, `scheduled_publications?id=eq.${encodeURIComponent(job.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'skipped_no_questions',
+            message: `Skipped: human verification required (current status: ${tStatus || 'unknown'}).`,
+            executed_at: nowIso,
+          }),
+        });
+        continue;
+      }
+      await supabaseRest(env, `mock_tests?id=eq.${encodeURIComponent(job.mock_test_id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ workflow_status: 'published', published_at: nowIso, updated_at: nowIso }),
+      });
+      await supabaseRest(env, `scheduled_publications?id=eq.${encodeURIComponent(job.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'published', message: `Published "${job.title}".`, executed_at: nowIso }),
+      });
+      publishedExams += 1;
+    }
+    summary.scheduledExamsPublished = publishedExams;
+    summary.scheduledExamsSkipped = skippedExams;
   }
 
   // Hourly Health Check

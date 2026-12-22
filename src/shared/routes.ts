@@ -3,7 +3,7 @@ import { SEO_CATEGORIES, SEO_POLICIES, SEO_PRODUCTS } from './seoCatalog.ts';
 import { INITIAL_MOCK_TESTS } from '../data/mockTests.ts';
 
 export type PolicyType = 'privacy' | 'terms' | 'refund' | 'delivery' | 'copyright' | 'cookie' | 'grievance';
-export type DashboardTab = 'overview' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
+export type DashboardTab = 'overview' | 'exams' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
 
 export const POLICY_PATH_MAP: Record<PolicyType, string> = {
   privacy: '/privacy-policy',
@@ -25,7 +25,7 @@ const POLICY_SLUG_TO_TYPE: Record<string, PolicyType> = {
   'grievance-policy': 'grievance',
 };
 
-const DASHBOARD_TABS: DashboardTab[] = ['overview', 'orders', 'downloads', 'wishlist', 'profile', 'support'];
+const DASHBOARD_TABS: DashboardTab[] = ['overview', 'exams', 'orders', 'downloads', 'wishlist', 'profile', 'support'];
 
 /**
  * Permanent 301 redirect mappings for changed or legacy product slugs.
@@ -415,7 +415,7 @@ export function isRoutePublished(
     return categories.some((c) => c.slug === route.categorySlug && c.status === 'active');
   }
   if (route.page === 'mock-test') {
-    return INITIAL_MOCK_TESTS.some((t) => t.slug === route.slug && t.published);
+    return /^[a-z0-9][a-z0-9-]{1,120}$/.test(route.slug);
   }
   if (route.page === 'policy') {
     return SEO_POLICIES.some((p) => p.type === route.type);

@@ -252,7 +252,11 @@ export function renderSsrBodyContent(route: AppRoute, catalog?: SeoCatalogSource
   } else if (route.page === 'mock-test') {
     const test = INITIAL_MOCK_TESTS.find((t) => t.slug === route.slug && t.published);
     if (!test) {
-      main = renderNotFoundInner(`/mock-test/${route.slug}`);
+      main = `<article style="max-width:56rem;margin:0 auto;padding:2.5rem 1.5rem;">
+        <p><a href="/mock-tests">← All Mock Tests</a></p>
+        <h1 style="font-family:'Playfair Display',Georgia,serif;font-size:2rem;color:#0B132B;">NETDigital CBT Examination</h1>
+        <p style="line-height:1.7;color:#475569;">Loading examination instructions and server-verified session…</p>
+      </article>`;
     } else {
       const sampleList = test.questions
         .slice(0, 3)

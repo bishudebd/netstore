@@ -1,639 +1,626 @@
-import React, { useState } from 'react';
-import { Plus, Trash2, Eye, EyeOff, ListChecks, ArrowLeft, Upload, FileSpreadsheet, Loader2 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
-import { AppLink } from './AppLink';
-import { importMockQuestionsCsv } from '../lib/adminApi';
-import type { ParsedCsvQuestionRow } from '../shared/siteBuilder';
-import type { MockTest, MockTestDifficulty, MockTestQuestion } from '../types/store';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  CalendarClock,
+  CheckCircle2,
+  Copy,
+  Layers,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  adminCategoryAction,
+  adminCreateExamCategory,
+  adminCreateSchedule,
+  adminCreateSeries,
+  adminCreateSubject,
+  adminDuplicateMockTest,
+  adminFetchExamAnalytics,
+  adminFetchExamMeta,
+  adminGeneratorPreview,
+  adminGeneratorRun,
+  adminGrantExamEntitlement,
+  adminMockTestAction,
+  adminRunDueSchedules,
+  adminSaveMockTest,
+  adminSavePattern,
+  fetchLeaderboard,
+} from '../lib/examApi';
+import type {
+  ExamCategoryRecord,
+  ExamEntitlementRecord,
+  ExamPatternRecord,
+  ExamSubjectRecord,
+  ExamTopicRecord,
+  GeneratorConfig,
+  LeaderboardEntry,
+  ManagedMockTestRecord,
+  ScheduledPublicationRecord,
+  TestSeriesRecord,
+  TestType,
+} from '../shared/examEngine';
 
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
+type Tab = 'tests' | 'generator' | 'patterns' | 'categories' | 'schedules' | 'analytics';
+
+const STATUS_CLS: Record<string, string> = {
+  draft: 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100',
+  pending_review: 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200',
+  verified: 'bg-blue-100 text-blue-900 dark:bg-blue-900/40 dark:text-blue-200',
+  published: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200',
+  rejected: 'bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200',
+  skipped_no_questions: 'bg-amber-100 text-amber-900',
+  pending: 'bg-blue-100 text-blue-900',
+  failed: 'bg-rose-100 text-rose-900',
+};
 
 export const AdminMockTestsPanel: React.FC = () => {
-  const {
-    firebaseUser,
-    mockTests,
-    addMockTest,
-    toggleMockTestPublished,
-    deleteMockTest,
-    addMockTestQuestion,
-    deleteMockTestQuestion,
-    notify,
-  } = useStore();
+  const [tab, setTab] = useState<Tab>('tests');
+  const [categories, setCategories] = useState<ExamCategoryRecord[]>([]);
+  const [subjects, setSubjects] = useState<ExamSubjectRecord[]>([]);
+  const [topics, setTopics] = useState<ExamTopicRecord[]>([]);
+  const [patterns, setPatterns] = useState<ExamPatternRecord[]>([]);
+  const [series, setSeries] = useState<TestSeriesRecord[]>([]);
+  const [tests, setTests] = useState<Array<ManagedMockTestRecord & { questionCount?: number; attemptCount?: number }>>([]);
+  const [schedules, setSchedules] = useState<ScheduledPublicationRecord[]>([]);
+  const [entitlements, setEntitlements] = useState<ExamEntitlementRecord[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [analytics, setAnalytics] = useState<Awaited<ReturnType<typeof adminFetchExamAnalytics>>['analytics'] | null>(null);
+  const [toast, setToast] = useState<{ kind: 'ok' | 'err'; msg: string } | null>(null);
 
-  // Create mock test form
-  const [title, setTitle] = useState('');
-  const [examCategory, setExamCategory] = useState('Tripura GK');
-  const [description, setDescription] = useState('');
-  const [durationMinutes, setDurationMinutes] = useState('15');
-  const [marksPerQuestion, setMarksPerQuestion] = useState('1');
-  const [negativeMarks, setNegativeMarks] = useState('0.25');
-  const [difficulty, setDifficulty] = useState<MockTestDifficulty>('medium');
+  // Forms
+  const [newTestTitle, setNewTestTitle] = useState('');
+  const [newTestCat, setNewTestCat] = useState('');
+  const [newTestType, setNewTestType] = useState<TestType>('full_mock');
+  const [newTestFree, setNewTestFree] = useState(true);
+  const [newSeriesTitle, setNewSeriesTitle] = useState('');
+  const [newCatName, setNewCatName] = useState('');
+  const [newSubjName, setNewSubjName] = useState('');
+  const [newSchTestId, setNewSchTestId] = useState('');
+  const [newSchTitle, setNewSchTitle] = useState('');
+  const [newSchIst, setNewSchIst] = useState('2026-12-23T09:00');
+  const [entEmail, setEntEmail] = useState('');
+  const [entUid, setEntUid] = useState('');
+  const [entTargetId, setEntTargetId] = useState('');
 
-  // Manage questions view
-  const [activeTestId, setActiveTestId] = useState<string | null>(null);
-  const [qStem, setQStem] = useState('');
-  const [optA, setOptA] = useState('');
-  const [optB, setOptB] = useState('');
-  const [optC, setOptC] = useState('');
-  const [optD, setOptD] = useState('');
-  const [answerIndex, setAnswerIndex] = useState(0);
-  const [subject, setSubject] = useState('General Knowledge');
-  const [qDifficulty, setQDifficulty] = useState<MockTestDifficulty>('medium');
-  const [explanation, setExplanation] = useState('');
-
-  // Bulk CSV import state
-  const [csvOpen, setCsvOpen] = useState(false);
-  const [csvText, setCsvText] = useState('');
-  const [csvChecking, setCsvChecking] = useState(false);
-  const [csvPreview, setCsvPreview] = useState<{
-    valid: ParsedCsvQuestionRow[];
-    duplicates: { rowNumber: number; question: string }[];
-    errors: { rowNumber: number; error: string }[];
+  // Generator config
+  const [genCfg, setGenCfg] = useState<GeneratorConfig>({
+    examCategoryId: '',
+    titlePrefix: 'Verified Mock Test Series',
+    testType: 'full_mock',
+    numberOfTests: 2,
+    questionsPerTest: 5,
+    subjectDistribution: {},
+    topicDistribution: {},
+    difficultyDistribution: { easy: 30, medium: 50, hard: 20 },
+    durationMinutes: 15,
+    positiveMarks: 1,
+    negativeMarks: 0.25,
+    isFree: true,
+    pricePaise: 0,
+    randomizeQuestions: true,
+    randomizeOptions: true,
+    scheduleCadence: 'none',
+    scheduleStartIst: '2026-12-23T09:00',
+    initialStatus: 'pending_review',
+  });
+  const [genResult, setGenResult] = useState<{
+    ok?: boolean;
+    shortages?: string[];
+    availableVerifiedCount?: number;
+    repeatedAcrossSeriesCount?: number;
+    generated?: Array<{ title: string; questionIds: string[] }>;
   } | null>(null);
 
-  // Inline delete confirm (never window.confirm)
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const flash = (kind: 'ok' | 'err', msg: string) => {
+    setToast({ kind, msg });
+    window.setTimeout(() => setToast(null), 5000);
+  };
 
-  const activeTest = mockTests.find((t) => t.id === activeTestId) || null;
+  const refresh = useCallback(async () => {
+    const [meta, an, lb] = await Promise.all([
+      adminFetchExamMeta(),
+      adminFetchExamAnalytics(),
+      fetchLeaderboard(),
+    ]);
+    setCategories(meta.categories);
+    setSubjects(meta.subjects);
+    setTopics(meta.topics);
+    setPatterns(meta.patterns);
+    setSeries(meta.series);
+    setTests(meta.tests);
+    setSchedules(meta.schedules);
+    setEntitlements(meta.entitlements);
+    if (an.ok) setAnalytics(an.analytics);
+    if (lb.ok) setLeaderboard(lb.leaderboard || []);
+    const firstCat = meta.categories.find((c) => !c.deletedAt)?.id || '';
+    if (!newTestCat && firstCat) setNewTestCat(firstCat);
+    if (!genCfg.examCategoryId && firstCat) setGenCfg((g) => ({ ...g, examCategoryId: firstCat }));
+  }, [newTestCat, genCfg.examCategoryId]);
 
-  const SAMPLE_CSV = [
-    'question,option_a,option_b,option_c,option_d,answer,explanation,subject,difficulty',
-    '"What is the capital city of Tripura?",Agartala,Dharmanagar,Udaipur,Kailashahar,A,"Agartala is the capital and largest city of Tripura.",Tripura GK,easy',
-    '"Which river flows beside Agartala?",Gomati,Howrah,Manu,Khowai,B,"The Howrah (Haora) river flows alongside Agartala.",Tripura Geography,medium',
-  ].join('\n');
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
-  const handleValidateCsv = async () => {
-    if (!activeTest || !csvText.trim()) {
-      notify('Paste CSV rows or upload a .csv file first.', 'error');
-      return;
-    }
-    setCsvChecking(true);
-    const res = await importMockQuestionsCsv(
-      firebaseUser,
-      csvText,
-      activeTest.questions.map((q) => q.question)
-    );
-    setCsvChecking(false);
+  const handleGenPreview = async () => {
+    const res = await adminGeneratorPreview(genCfg);
+    setGenResult(res);
+  };
+
+  const handleGenRun = async () => {
+    const res = await adminGeneratorRun(genCfg);
     if (!res.ok) {
-      notify(res.error || 'CSV validation failed.', 'error');
+      setGenResult(res);
+      flash('err', res.error || 'Generator could not build tests.');
       return;
     }
-    setCsvPreview({
-      valid: res.valid,
-      duplicates: res.duplicates,
-      errors: res.errors,
-    });
-    notify(
-      `Validated: ${res.validCount} ready, ${res.duplicateCount} duplicates, ${res.errorCount} errors.`,
-      res.validCount > 0 ? 'success' : 'info'
-    );
+    flash('ok', `Generated ${res.createdTests?.length || 0} draft/pending test(s) from verified internal bank.`);
+    setGenResult(null);
+    setTab('tests');
+    await refresh();
   };
-
-  const handleCommitCsv = () => {
-    if (!activeTest || !csvPreview || csvPreview.valid.length === 0) return;
-    csvPreview.valid.forEach((row, idx) => {
-      const q: MockTestQuestion = {
-        id: `q-csv-${Date.now()}-${idx}`,
-        question: row.question,
-        options: row.options,
-        answerIndex: row.answerIndex,
-        explanation: row.explanation,
-        subject: row.subject || activeTest.examCategory,
-        difficulty: row.difficulty,
-      };
-      addMockTestQuestion(activeTest.id, q);
-    });
-    notify(`Imported ${csvPreview.valid.length} verified questions.`, 'success');
-    setCsvText('');
-    setCsvPreview(null);
-    setCsvOpen(false);
-  };
-
-  const handleCreateTest = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanedTitle = title.trim();
-    if (!cleanedTitle) {
-      notify('Enter a mock test title.', 'error');
-      return;
-    }
-    const baseSlug = slugify(cleanedTitle) || `mock-test-${Date.now()}`;
-    const uniqueSlug = mockTests.some((t) => t.slug === baseSlug)
-      ? `${baseSlug}-${Date.now().toString().slice(-4)}`
-      : baseSlug;
-    const newTest: MockTest = {
-      id: `mt-${Date.now()}`,
-      slug: uniqueSlug,
-      title: cleanedTitle,
-      examCategory: examCategory.trim() || 'General',
-      description:
-        description.trim() ||
-        `Timed ${examCategory.trim() || 'exam'} mock test with instant scoring and detailed explanations.`,
-      durationMinutes: Math.max(1, Math.min(240, Number(durationMinutes) || 15)),
-      marksPerQuestion: Math.max(0.25, Number(marksPerQuestion) || 1),
-      negativeMarks: Math.max(0, Number(negativeMarks) || 0),
-      difficulty,
-      language: 'English',
-      isFree: true,
-      published: false,
-      questions: [],
-      updatedAt: new Date().toISOString().slice(0, 10),
-    };
-    addMockTest(newTest);
-    setTitle('');
-    setDescription('');
-    setActiveTestId(newTest.id);
-  };
-
-  const handleAddQuestion = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeTest) return;
-    if (!qStem.trim() || !optA.trim() || !optB.trim() || !optC.trim() || !optD.trim()) {
-      notify('Fill in the question and all four options (A–D).', 'error');
-      return;
-    }
-    const question: MockTestQuestion = {
-      id: `q-${Date.now()}`,
-      question: qStem.trim(),
-      options: [optA.trim(), optB.trim(), optC.trim(), optD.trim()],
-      answerIndex,
-      explanation: explanation.trim() || `Correct option is ${String.fromCharCode(65 + answerIndex)}.`,
-      subject: subject.trim() || activeTest.examCategory,
-      difficulty: qDifficulty,
-    };
-    addMockTestQuestion(activeTest.id, question);
-    setQStem('');
-    setOptA('');
-    setOptB('');
-    setOptC('');
-    setOptD('');
-    setAnswerIndex(0);
-    setExplanation('');
-  };
-
-  if (activeTest) {
-    return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <button
-              type="button"
-              onClick={() => setActiveTestId(null)}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#64748B] hover:text-[#0B132B] dark:text-[#CBD5E1] dark:hover:text-[#D4AF37] cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Back to Mock Tests</span>
-            </button>
-            <h2 className="font-editorial mt-1 text-xl font-bold text-[#0B132B] dark:text-[#FAF9F6]">
-              {activeTest.title}
-            </h2>
-            <p className="text-xs text-[#64748B] tabular-nums dark:text-[#94A3B8]">
-              {activeTest.examCategory} · {activeTest.questions.length} questions · {activeTest.durationMinutes} min · +{activeTest.marksPerQuestion} / -{activeTest.negativeMarks}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setCsvOpen((v) => !v)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#D4AF37]/60 bg-[#FAF9F6] px-4 py-2 text-xs font-semibold text-[#0B132B] hover:border-[#D4AF37] dark:bg-[#0B132B] dark:text-[#D4AF37] cursor-pointer"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{csvOpen ? 'Hide CSV Import' : 'Bulk CSV Import'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleMockTestPublished(activeTest.id)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#0B132B]/20 px-4 py-2 text-xs font-semibold dark:border-white/20 cursor-pointer"
-            >
-              {activeTest.published ? (
-                <>
-                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Unpublish (Draft)</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Publish Test</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Bulk CSV Import Panel */}
-        {csvOpen && (
-          <div className="space-y-3 border border-[#D4AF37]/50 bg-[#FAF9F6] p-5 dark:bg-[#0B132B]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-[#0B132B] dark:text-[#FAF9F6]">
-                  Bulk Import MCQ Questions via CSV
-                </h3>
-                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  Columns: <code className="font-mono">question,option_a,option_b,option_c,option_d,answer,explanation,subject,difficulty</code> (automatically detects duplicates).
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCsvText(SAMPLE_CSV)}
-                  className="border border-[#0B132B]/20 px-2.5 py-1.5 text-[11px] font-semibold hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
-                >
-                  Load Sample CSV
-                </button>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 border border-[#0B132B]/20 px-2.5 py-1.5 text-[11px] font-semibold hover:border-[#D4AF37] dark:border-white/20">
-                  <Upload className="h-3 w-3" aria-hidden="true" />
-                  <span>Choose .csv</span>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    className="sr-only"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      if (file.size > 500_000) {
-                        notify('CSV file must be 500 KB or smaller.', 'error');
-                        return;
-                      }
-                      setCsvText(await file.text());
-                      setCsvPreview(null);
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
-
-            <textarea
-              rows={5}
-              value={csvText}
-              onChange={(e) => {
-                setCsvText(e.target.value);
-                setCsvPreview(null);
-              }}
-              placeholder="Paste CSV rows here..."
-              className="w-full border border-[#0B132B]/20 bg-white p-3 font-mono text-xs dark:border-white/20 dark:bg-[#0E1833]"
-            />
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleValidateCsv}
-                disabled={csvChecking}
-                className="inline-flex min-h-[38px] items-center gap-1.5 bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:opacity-50 dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer"
-              >
-                {csvChecking && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                <span>Validate &amp; Detect Duplicates</span>
-              </button>
-              {csvPreview && csvPreview.valid.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleCommitCsv}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 bg-[#059669] px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                >
-                  <span>Import {csvPreview.valid.length} Valid Question{csvPreview.valid.length === 1 ? '' : 's'}</span>
-                </button>
-              )}
-            </div>
-
-            {csvPreview && (
-              <div className="space-y-2 border-t border-[#0B132B]/10 pt-3 text-xs dark:border-white/10">
-                <p className="font-semibold">
-                  <span className="text-[#059669]">{csvPreview.valid.length} valid</span> ·{' '}
-                  <span className="text-amber-600">{csvPreview.duplicates.length} duplicate(s) skipped</span> ·{' '}
-                  <span className="text-rose-600">{csvPreview.errors.length} error(s)</span>
-                </p>
-                {csvPreview.errors.length > 0 && (
-                  <ul className="list-disc space-y-0.5 pl-5 text-rose-600 dark:text-rose-400">
-                    {csvPreview.errors.slice(0, 6).map((err) => (
-                      <li key={`err-${err.rowNumber}`}>Row {err.rowNumber}: {err.error}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Add Question Form */}
-        <form
-          onSubmit={handleAddQuestion}
-          className="space-y-4 border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]"
-        >
-          <h3 className="text-sm font-bold text-[#0B132B] dark:text-[#FAF9F6]">Add MCQ Question</h3>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Question Prompt</label>
-            <textarea
-              rows={2}
-              value={qStem}
-              onChange={(e) => setQStem(e.target.value)}
-              placeholder="Enter the question statement..."
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {[
-              { label: 'Option A', value: optA, set: setOptA },
-              { label: 'Option B', value: optB, set: setOptB },
-              { label: 'Option C', value: optC, set: setOptC },
-              { label: 'Option D', value: optD, set: setOptD },
-            ].map((field) => (
-              <div key={field.label}>
-                <label className="mb-1 block text-xs font-medium">{field.label}</label>
-                <input
-                  type="text"
-                  value={field.value}
-                  onChange={(e) => field.set(e.target.value)}
-                  className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-                />
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium">Correct Answer</label>
-              <select
-                value={answerIndex}
-                onChange={(e) => setAnswerIndex(Number(e.target.value))}
-                className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-              >
-                <option value={0}>Option A</option>
-                <option value={1}>Option B</option>
-                <option value={2}>Option C</option>
-                <option value={3}>Option D</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Subject</label>
-              <input
-                type="text"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Difficulty</label>
-              <select
-                value={qDifficulty}
-                onChange={(e) => setQDifficulty(e.target.value as MockTestDifficulty)}
-                className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-              >
-                <option value="easy">Easy</option>
-                <option value="medium">Medium</option>
-                <option value="hard">Hard</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Explanation</label>
-            <textarea
-              rows={2}
-              value={explanation}
-              onChange={(e) => setExplanation(e.target.value)}
-              placeholder="Explain why the correct option is right..."
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <button
-            type="submit"
-            className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Add Question</span>
-          </button>
-        </form>
-
-        {/* Question List */}
-        <div className="space-y-3">
-          {activeTest.questions.length === 0 ? (
-            <p className="border border-[#0B132B]/10 bg-white p-6 text-center text-xs text-[#64748B] dark:border-white/10 dark:bg-[#0E1833]">
-              No questions added yet. Add your first MCQ above before publishing.
-            </p>
-          ) : (
-            activeTest.questions.map((q, idx) => (
-              <div
-                key={q.id}
-                className="flex items-start justify-between gap-4 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]"
-              >
-                <div className="space-y-1 text-xs">
-                  <p className="font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-                    Q{idx + 1}. {q.question}
-                  </p>
-                  <p className="text-[#64748B] dark:text-[#94A3B8]">
-                    Correct: <span className="font-semibold text-[#059669] dark:text-emerald-400">{String.fromCharCode(65 + q.answerIndex)} ({q.options[q.answerIndex]})</span> · {q.subject} · {q.difficulty}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => deleteMockTestQuestion(activeTest.id, q.id)}
-                  aria-label={`Delete question ${idx + 1}`}
-                  className="shrink-0 p-2 text-[#64748B] hover:text-rose-600 cursor-pointer"
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <div className="space-y-6">
-      <div className="border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
-        <h2 className="font-editorial text-lg font-bold text-[#0B132B] dark:text-[#FAF9F6]">
-          Create New Mock Test
-        </h2>
-        <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
-          Saved locally in browser preview storage. New tests start as Draft so you can add questions before publishing.
-        </p>
-
-        <form onSubmit={handleCreateTest} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-medium">Test Title</label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., TPSC Combined Prelims Mini Mock"
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Exam Category</label>
-            <input
-              type="text"
-              value={examCategory}
-              onChange={(e) => setExamCategory(e.target.value)}
-              placeholder="Tripura GK"
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Duration (minutes)</label>
-            <input
-              type="number"
-              min={1}
-              max={240}
-              value={durationMinutes}
-              onChange={(e) => setDurationMinutes(e.target.value)}
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Marks / Question</label>
-            <input
-              type="number"
-              step="0.25"
-              min="0.25"
-              value={marksPerQuestion}
-              onChange={(e) => setMarksPerQuestion(e.target.value)}
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Negative Marks</label>
-            <input
-              type="number"
-              step="0.25"
-              min="0"
-              value={negativeMarks}
-              onChange={(e) => setNegativeMarks(e.target.value)}
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm tabular-nums dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Difficulty</label>
-            <select
-              value={difficulty}
-              onChange={(e) => setDifficulty(e.target.value as MockTestDifficulty)}
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-            >
-              <option value="easy">Easy</option>
-              <option value="medium">Medium</option>
-              <option value="hard">Hard</option>
-            </select>
-          </div>
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-medium">Short Description</label>
-            <input
-              type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Brief summary shown on the mock tests catalog card..."
-              className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-sm dark:border-white/20 dark:bg-[#0B132B]"
-            />
-          </div>
-          <div className="sm:col-span-2 lg:col-span-3">
-            <button
-              type="submit"
-              className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Create Draft Mock Test</span>
-            </button>
-          </div>
-        </form>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+        <div>
+          <h2 className="font-editorial text-lg font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+            CBT Examination Engine & Mock Test Control
+          </h2>
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+            Manage examinations, test series, rule-based auto generator, official exam patterns, Asia/Kolkata scheduling, and real analytics.
+          </p>
+        </div>
+        <button type="button" onClick={() => void refresh()} className="inline-flex items-center gap-1.5 border border-[#0B132B]/20 px-3 py-2 text-xs font-medium dark:border-white/20">
+          <RefreshCw className="h-3.5 w-3.5" /> Refresh
+        </button>
       </div>
 
-      {/* Existing Mock Tests Table */}
-      <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
-        <table className="w-full min-w-[680px] text-left text-xs">
-          <thead className="border-b border-[#0B132B]/10 text-[#64748B] dark:border-white/10">
-            <tr>
-              <th className="px-4 py-3 font-medium">Mock Test</th>
-              <th className="px-4 py-3 font-medium">Category</th>
-              <th className="px-4 py-3 font-medium">Questions</th>
-              <th className="px-4 py-3 font-medium">Duration</th>
-              <th className="px-4 py-3 font-medium">Status</th>
-              <th className="px-4 py-3 font-medium text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-            {mockTests.map((t) => (
-              <tr key={t.id}>
-                <td className="px-4 py-3 font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-                  <div>{t.title}</div>
-                  {t.published && (
-                    <AppLink
-                      to={{ page: 'mock-test', slug: t.slug }}
-                      className="text-[11px] font-normal text-[#8A6208] hover:underline dark:text-[#D4AF37]"
-                    >
-                      /mock-test/{t.slug}
-                    </AppLink>
-                  )}
-                </td>
-                <td className="px-4 py-3 text-[#64748B] dark:text-[#CBD5E1]">{t.examCategory}</td>
-                <td className="px-4 py-3 tabular-nums">{t.questions.length}</td>
-                <td className="px-4 py-3 tabular-nums">{t.durationMinutes} min</td>
-                <td className="px-4 py-3">
-                  <span
-                    className={`font-semibold ${
-                      t.published ? 'text-[#059669] dark:text-emerald-400' : 'text-[#64748B]'
-                    }`}
-                  >
-                    {t.published ? 'Published' : 'Draft'}
-                  </span>
-                </td>
-                <td className="px-4 py-3">
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTestId(t.id)}
-                      className="inline-flex items-center gap-1 border border-[#0B132B]/20 px-2.5 py-1.5 text-[11px] font-semibold hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
-                    >
-                      <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Questions</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleMockTestPublished(t.id)}
-                      className="inline-flex items-center gap-1 border border-[#0B132B]/20 px-2.5 py-1.5 text-[11px] font-semibold hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
-                    >
-                      {t.published ? 'Draft' : 'Publish'}
-                    </button>
-                    {confirmDeleteId === t.id ? (
-                      <div className="flex items-center gap-1">
+      {toast && (
+        <div className={`border px-4 py-3 text-xs font-medium ${toast.kind === 'ok' ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200' : 'border-rose-300 bg-rose-50 text-rose-900 dark:bg-rose-950/50 dark:text-rose-200'}`}>
+          {toast.msg}
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-[#0B132B]/10 pb-2 dark:border-white/10">
+        {([
+          ['tests', 'Tests & Series', Layers],
+          ['generator', 'Auto Generator', Sparkles],
+          ['patterns', 'Exam Patterns', ShieldCheck],
+          ['categories', 'Categories & Subjects', Plus],
+          ['schedules', 'Scheduled Publishing', CalendarClock],
+          ['analytics', 'Analytics & Leaderboard', BarChart3],
+        ] as const).map(([id, label, Icon]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold transition ${
+              tab === id
+                ? 'bg-[#0B132B] text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]'
+                : 'text-[#64748B] hover:bg-[#0B132B]/5 dark:text-[#94A3B8]'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" /> {label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: MOCK TESTS & SERIES */}
+      {tab === 'tests' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="space-y-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#D4AF37]">Create Mock Test</h3>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+                <input placeholder="Mock test title" value={newTestTitle} onChange={(e) => setNewTestTitle(e.target.value)} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+                <select value={newTestCat} onChange={(e) => setNewTestCat(e.target.value)} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                  {categories.filter((c) => !c.deletedAt).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select value={newTestType} onChange={(e) => setNewTestType(e.target.value as TestType)} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                  <option value="full_mock">Full Mock Test</option>
+                  <option value="sectional">Sectional Test</option>
+                  <option value="daily_quiz">Daily Quiz</option>
+                  <option value="current_affairs">Current Affairs Quiz</option>
+                  <option value="practice">Practice Test</option>
+                  <option value="previous_year">Previous-Year Set</option>
+                </select>
+                <label className="flex items-center gap-2 px-2"><input type="checkbox" checked={newTestFree} onChange={(e) => setNewTestFree(e.target.checked)} /> Free Access</label>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await adminSaveMockTest(null, { title: newTestTitle, examCategoryId: newTestCat, testType: newTestType, isFree: newTestFree, pricePaise: newTestFree ? 0 : 9900 });
+                  if (!res.ok) return flash('err', res.error || 'Could not create test.');
+                  setNewTestTitle('');
+                  flash('ok', 'Mock test created in Draft. Add verified questions or use Auto Generator.');
+                  await refresh();
+                }}
+                className="bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]"
+              >
+                Create Draft Test
+              </button>
+            </div>
+
+            <div className="space-y-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#D4AF37]">Create Test Series ({series.length})</h3>
+              <div className="flex gap-2 text-xs">
+                <input placeholder="Series title (e.g. Tripura JRBT Pass 2026)" value={newSeriesTitle} onChange={(e) => setNewSeriesTitle(e.target.value)} className="min-h-[38px] flex-1 border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await adminCreateSeries({ title: newSeriesTitle, examCategoryId: newTestCat, accessType: 'premium', pricePaise: 29900 });
+                    if (!res.ok) return flash('err', res.error || 'Could not create series.');
+                    setNewSeriesTitle('');
+                    flash('ok', 'Test series created in Draft.');
+                    await refresh();
+                  }}
+                  className="bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]"
+                >
+                  Add Series
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {series.map((s) => (
+                  <span key={s.id} className="border px-2.5 py-1 text-[11px]">{s.title} ({s.accessType})</span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+            <table className="w-full min-w-[820px] text-left text-xs">
+              <thead className="border-b bg-[#FAF9F6] text-[#64748B] dark:bg-[#0B132B]">
+                <tr>
+                  <th className="px-4 py-3">Test Title</th>
+                  <th className="px-3 py-3">Category / Type</th>
+                  <th className="px-3 py-3">Questions</th>
+                  <th className="px-3 py-3">Access</th>
+                  <th className="px-3 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Workflow Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
+                {tests.map((t) => (
+                  <tr key={t.id} className={t.deletedAt ? 'opacity-50' : ''}>
+                    <td className="px-4 py-3 font-medium text-[#0B132B] dark:text-[#FAF9F6]">
+                      <div>{t.title}</div>
+                      <div className="text-[10px] text-[#64748B]">{t.durationMinutes}m · +{t.marksPerQuestion}/-{t.negativeMarks} · {t.attemptCount || 0} attempts</div>
+                    </td>
+                    <td className="px-3 py-3">
+                      <div>{t.examCategoryName}</div>
+                      <div className="text-[10px] text-[#64748B]">{t.testType.replace('_', ' ')}</div>
+                    </td>
+                    <td className="px-3 py-3 font-mono">{t.questionCount ?? t.questionRefs.length}</td>
+                    <td className="px-3 py-3">{t.isFree ? 'Free' : `₹${(t.pricePaise / 100).toFixed(0)}`}</td>
+                    <td className="px-3 py-3">
+                      <span className={`px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_CLS[t.verificationStatus] || ''}`}>
+                        {t.deletedAt ? 'Deleted' : t.verificationStatus.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex flex-wrap justify-end gap-1">
+                        {!t.deletedAt && t.verificationStatus !== 'verified' && t.verificationStatus !== 'published' && (
+                          <button type="button" onClick={async () => { const r = await adminMockTestAction(t.id, 'verify'); flash(r.ok ? 'ok' : 'err', r.ok ? 'Test verified.' : r.error); await refresh(); }} className="bg-blue-700 px-2 py-1 text-[10px] font-semibold text-white">Verify</button>
+                        )}
+                        {!t.deletedAt && t.verificationStatus === 'verified' && (
+                          <button type="button" onClick={async () => { const r = await adminMockTestAction(t.id, 'publish'); flash(r.ok ? 'ok' : 'err', r.ok ? 'Test published live.' : r.error); await refresh(); }} className="bg-emerald-700 px-2 py-1 text-[10px] font-semibold text-white">Publish</button>
+                        )}
+                        {!t.deletedAt && t.verificationStatus === 'published' && (
+                          <button type="button" onClick={async () => { await adminMockTestAction(t.id, 'unpublish'); await refresh(); }} className="border px-2 py-1 text-[10px]">Unpublish</button>
+                        )}
+                        <button type="button" title="Duplicate" onClick={async () => { await adminDuplicateMockTest(t.id); await refresh(); }} className="border p-1"><Copy className="h-3.5 w-3.5" /></button>
                         <button
                           type="button"
-                          onClick={() => {
-                            deleteMockTest(t.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="bg-rose-600 px-2 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+                          title={t.deletedAt ? 'Restore' : 'Delete'}
+                          onClick={async () => { await adminMockTestAction(t.id, t.deletedAt ? 'restore' : 'delete'); await refresh(); }}
+                          className="border p-1 text-rose-700 dark:text-rose-300"
                         >
-                          Confirm
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-1.5 text-[11px] text-[#64748B] cursor-pointer"
-                        >
-                          Cancel
+                          {t.deletedAt ? <RotateCcw className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
                         </button>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(t.id)}
-                        aria-label={`Delete ${t.title}`}
-                        className="p-1.5 text-[#64748B] hover:text-rose-600 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: RULE-BASED AUTOMATIC MOCK TEST GENERATOR */}
+      {tab === 'generator' && (
+        <div className="space-y-4 border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+          <div>
+            <h3 className="font-semibold text-sm text-[#0B132B] dark:text-[#FAF9F6]">
+              Rule-Based Automatic Mock Test Generator (Zero AI / Paid API Required)
+            </h3>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Draws exclusively from verified/published internal questions, prevents duplicates within a test, minimizes repeats across the series, and reports exact shortages without inventing content.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+            <label className="space-y-1"><span>Exam Category</span>
+              <select value={genCfg.examCategoryId} onChange={(e) => setGenCfg({ ...genCfg, examCategoryId: e.target.value })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                <option value="all">All Verified Categories</option>
+                {categories.filter((c) => !c.deletedAt).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </label>
+            <label className="space-y-1"><span>Series Title Prefix</span>
+              <input value={genCfg.titlePrefix} onChange={(e) => setGenCfg({ ...genCfg, titlePrefix: e.target.value })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </label>
+            <label className="space-y-1"><span>Test Type</span>
+              <select value={genCfg.testType} onChange={(e) => setGenCfg({ ...genCfg, testType: e.target.value as TestType })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                <option value="full_mock">Full Mock</option>
+                <option value="daily_quiz">Daily Quiz</option>
+                <option value="sectional">Sectional</option>
+                <option value="practice">Practice</option>
+              </select>
+            </label>
+            <label className="space-y-1"><span>Number of Tests</span>
+              <input type="number" min={1} max={20} value={genCfg.numberOfTests} onChange={(e) => setGenCfg({ ...genCfg, numberOfTests: Number(e.target.value) })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </label>
+            <label className="space-y-1"><span>Questions per Test</span>
+              <input type="number" min={1} max={200} value={genCfg.questionsPerTest} onChange={(e) => setGenCfg({ ...genCfg, questionsPerTest: Number(e.target.value) })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </label>
+            <label className="space-y-1"><span>Duration (minutes)</span>
+              <input type="number" min={5} max={240} value={genCfg.durationMinutes} onChange={(e) => setGenCfg({ ...genCfg, durationMinutes: Number(e.target.value) })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </label>
+            <label className="space-y-1"><span>Easy %</span>
+              <input type="number" value={genCfg.difficultyDistribution.easy} onChange={(e) => setGenCfg({ ...genCfg, difficultyDistribution: { ...genCfg.difficultyDistribution, easy: Number(e.target.value) } })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </label>
+            <label className="space-y-1"><span>Medium %</span>
+              <input type="number" value={genCfg.difficultyDistribution.medium} onChange={(e) => setGenCfg({ ...genCfg, difficultyDistribution: { ...genCfg.difficultyDistribution, medium: Number(e.target.value) } })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </label>
+            <label className="space-y-1"><span>Hard %</span>
+              <input type="number" value={genCfg.difficultyDistribution.hard} onChange={(e) => setGenCfg({ ...genCfg, difficultyDistribution: { ...genCfg.difficultyDistribution, hard: Number(e.target.value) } })} className="min-h-[38px] w-full border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-4 text-xs">
+            <label className="flex items-center gap-2"><input type="checkbox" checked={genCfg.randomizeQuestions} onChange={(e) => setGenCfg({ ...genCfg, randomizeQuestions: e.target.checked })} /> Randomize Questions</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={genCfg.randomizeOptions} onChange={(e) => setGenCfg({ ...genCfg, randomizeOptions: e.target.checked })} /> Randomize Options</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={genCfg.isFree} onChange={(e) => setGenCfg({ ...genCfg, isFree: e.target.checked })} /> Free Access</label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={handleGenPreview} className="border border-[#0B132B]/20 px-4 py-2 text-xs font-semibold">Preview Coverage & Shortages</button>
+            <button type="button" onClick={handleGenRun} className="inline-flex items-center gap-1.5 bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
+              <Sparkles className="h-3.5 w-3.5" /> Generate as Pending Review
+            </button>
+          </div>
+          {genResult && (
+            <div className={`border p-4 text-xs space-y-2 ${genResult.ok ? 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30' : 'border-amber-300 bg-amber-50 dark:bg-amber-950/30'}`}>
+              <div className="font-semibold">
+                {genResult.ok ? 'Ready to generate' : 'Shortage reported — no questions were invented'}: {genResult.availableVerifiedCount} verified questions available
+                {genResult.repeatedAcrossSeriesCount ? ` (${genResult.repeatedAcrossSeriesCount} repeated across series)` : ''}.
+              </div>
+              {genResult.shortages && genResult.shortages.length > 0 && (
+                <ul className="list-disc pl-5 text-amber-900 dark:text-amber-200">
+                  {genResult.shortages.map((s, i) => <li key={i}>{s}</li>)}
+                </ul>
+              )}
+              {genResult.generated && genResult.generated.map((g, i) => (
+                <div key={i} className="font-mono text-[11px]">{g.title}: {g.questionIds.length} verified questions</div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: EXAM PATTERNS */}
+      {tab === 'patterns' && (
+        <div className="space-y-4">
+          <div className="border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200 flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            Starting templates (RRB NTPC, SSC, IBPS, Tripura JRBT, Tripura TET, Tripura Police) are intentionally saved as Draft. Always enter the official notification reference and effective date before verifying.
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {patterns.map((p) => (
+              <div key={p.id} className="border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833] space-y-2 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{p.name}</div>
+                    <div className="text-[11px] text-[#64748B]">{p.examBody} · {p.totalQuestions} Q · {p.maxMarks} marks · {p.durationMinutes} min</div>
                   </div>
-                </td>
-              </tr>
+                  <span className={`px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_CLS[p.verificationStatus]}`}>{p.verificationStatus}</span>
+                </div>
+                <div className="text-[11px] text-[#64748B]">Source: {p.officialSourceReference || 'Not verified'}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {p.sections.map((s) => (
+                    <span key={s.id} className="border px-2 py-0.5 text-[10px]">{s.name}: {s.questionCount}Q</span>
+                  ))}
+                </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ref = p.officialSourceReference.includes('Pending')
+                        ? 'Official Notification Ref — Verified by Admin'
+                        : p.officialSourceReference;
+                      const res = await adminSavePattern(p.id, { ...p, officialSourceReference: ref, officialEffectiveDate: new Date().toISOString().slice(0, 10), verificationStatus: 'verified' });
+                      flash(res.ok ? 'ok' : 'err', res.ok ? `Verified pattern "${p.name}".` : res.error);
+                      await refresh();
+                    }}
+                    className="border border-[#D4AF37]/50 px-3 py-1 text-[11px] font-semibold text-[#8C6D14] dark:text-[#D4AF37]"
+                  >
+                    Mark Verified
+                  </button>
+                </div>
+              </div>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: CATEGORIES, SUBJECTS & TOPICS */}
+      {tab === 'categories' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="space-y-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#D4AF37]">Exam Categories ({categories.length})</h3>
+            <div className="flex gap-2 text-xs">
+              <input placeholder="New exam category name..." value={newCatName} onChange={(e) => setNewCatName(e.target.value)} className="flex-1 border px-2.5 py-2 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <button type="button" onClick={async () => {
+                const res = await adminCreateExamCategory({ name: newCatName });
+                if (!res.ok) return flash('err', res.error);
+                setNewCatName('');
+                await refresh();
+              }} className="bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">Add</button>
+            </div>
+            <div className="divide-y text-xs">
+              {categories.map((c) => (
+                <div key={c.id} className="flex items-center justify-between py-2">
+                  <span className={c.deletedAt ? 'line-through opacity-50' : 'font-medium'}>{c.name}</span>
+                  <button type="button" onClick={async () => { await adminCategoryAction(c.id, c.deletedAt ? 'restore' : 'delete'); await refresh(); }} className="text-[11px] text-rose-700 dark:text-rose-300">
+                    {c.deletedAt ? 'Restore' : 'Delete'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#D4AF37]">Subjects ({subjects.length}) & Topics ({topics.length})</h3>
+            <div className="flex gap-2 text-xs">
+              <input placeholder="New subject name..." value={newSubjName} onChange={(e) => setNewSubjName(e.target.value)} className="flex-1 border px-2.5 py-2 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <button type="button" onClick={async () => {
+                const res = await adminCreateSubject({ name: newSubjName, examCategoryId: newTestCat || categories[0]?.id });
+                if (!res.ok) return flash('err', res.error);
+                setNewSubjName('');
+                await refresh();
+              }} className="bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">Add</button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {subjects.map((s) => (
+                <span key={s.id} className="border px-2.5 py-1 text-[11px]">{s.name}</span>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: SCHEDULED PUBLISHING (Asia/Kolkata) */}
+      {tab === 'schedules' && (
+        <div className="space-y-4">
+          <div className="space-y-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#D4AF37]">Schedule Publication (Timezone: Asia/Kolkata / IST)</h3>
+              <button type="button" onClick={async () => {
+                const res = await adminRunDueSchedules();
+                flash('ok', `Scheduler executed ${res.executed} due job(s): ${res.published} published, ${res.skipped} skipped.`);
+                await refresh();
+              }} className="inline-flex items-center gap-1.5 bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white">
+                <Play className="h-3.5 w-3.5" /> Run Due Jobs Now
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 text-xs">
+              <select value={newSchTestId} onChange={(e) => setNewSchTestId(e.target.value)} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                <option value="">Select mock test…</option>
+                {tests.filter((t) => !t.deletedAt).map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+              </select>
+              <input placeholder="Schedule label" value={newSchTitle} onChange={(e) => setNewSchTitle(e.target.value)} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <input type="datetime-local" value={newSchIst} onChange={(e) => setNewSchIst(e.target.value)} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+              <button type="button" onClick={async () => {
+                const res = await adminCreateSchedule({ mockTestId: newSchTestId, title: newSchTitle || 'Scheduled Daily Quiz', scheduledForIst: newSchIst, scheduleType: 'daily_quiz' });
+                if (!res.ok) return flash('err', res.error);
+                flash('ok', res.deduplicated ? 'Duplicate schedule ignored (idempotent).' : 'Schedule created in Asia/Kolkata timezone.');
+                await refresh();
+              }} className="bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">Add Schedule</button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+            <table className="w-full min-w-[700px] text-left text-xs">
+              <thead className="border-b bg-[#FAF9F6] dark:bg-[#0B132B]">
+                <tr><th className="px-4 py-2.5">Title</th><th className="px-3 py-2.5">Scheduled (IST)</th><th className="px-3 py-2.5">Status</th><th className="px-4 py-2.5">Message</th></tr>
+              </thead>
+              <tbody className="divide-y">
+                {schedules.length === 0 ? (
+                  <tr><td colSpan={4} className="px-4 py-6 text-center text-[#64748B]">No scheduled publications yet.</td></tr>
+                ) : schedules.map((s) => (
+                  <tr key={s.id}>
+                    <td className="px-4 py-2.5 font-medium">{s.title}</td>
+                    <td className="px-3 py-2.5 font-mono text-[11px]">{s.scheduledForIst}</td>
+                    <td className="px-3 py-2.5"><span className={`px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_CLS[s.status] || ''}`}>{s.status}</span></td>
+                    <td className="px-4 py-2.5 text-[#64748B]">{s.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: REAL ANALYTICS, LEADERBOARD & ENTITLEMENTS */}
+      {tab === 'analytics' && (
+        <div className="space-y-5">
+          {analytics && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
+              {[
+                ['Questions', analytics.totalQuestions],
+                ['Verified', analytics.verifiedQuestions],
+                ['Published Tests', analytics.publishedTests],
+                ['Attempts', analytics.totalAttempts],
+                ['Completion %', `${analytics.completionRate}%`],
+                ['Avg Score', analytics.averageScore],
+              ].map(([label, val]) => (
+                <div key={String(label)} className="border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+                  <div className="text-[11px] text-[#64748B]">{label}</div>
+                  <div className="mt-1 font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#D4AF37]">{val}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833] space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#D4AF37]">Real Leaderboard (Anonymized)</h3>
+              {leaderboard.length === 0 ? (
+                <p className="text-xs text-[#64748B]">No completed attempts yet. Fake ranks are never generated.</p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead><tr className="border-b text-[#64748B]"><th className="py-1.5">#</th><th>Aspirant</th><th>Marks</th><th>Acc %</th><th>%ile</th></tr></thead>
+                  <tbody className="divide-y">
+                    {leaderboard.slice(0, 10).map((e) => (
+                      <tr key={`${e.anonymizedId}-${e.submittedAt}`}>
+                        <td className="py-1.5 font-mono">{e.rank}</td>
+                        <td>{e.displayName}</td>
+                        <td className="font-mono">{e.obtainedMarks}/{e.totalMarks}</td>
+                        <td>{e.accuracyPercent}%</td>
+                        <td>{e.percentile}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833] space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#8C6D14] dark:text-[#D4AF37]">Manual Authorized Test Access ({entitlements.length})</h3>
+              <p className="text-[11px] text-[#64748B]">Idempotent entitlement grant for verified orders or support access. Does not simulate payment capture.</p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
+                <input placeholder="User ID" value={entUid} onChange={(e) => setEntUid(e.target.value)} className="border px-2 py-1.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+                <input placeholder="Email" value={entEmail} onChange={(e) => setEntEmail(e.target.value)} className="border px-2 py-1.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
+                <select value={entTargetId} onChange={(e) => setEntTargetId(e.target.value)} className="border px-2 py-1.5 bg-[#FAF9F6] dark:bg-[#0B132B]">
+                  <option value="">Select Test…</option>
+                  {tests.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+                </select>
+              </div>
+              <button type="button" onClick={async () => {
+                const res = await adminGrantExamEntitlement({ orderId: `ADMIN-${Date.now()}`, userId: entUid, userEmail: entEmail, targetType: 'mock_test', targetId: entTargetId });
+                flash(res.ok ? 'ok' : 'err', res.ok ? 'Authorized entitlement granted.' : res.error);
+                await refresh();
+              }} className="inline-flex items-center gap-1.5 bg-[#0B132B] px-3 py-1.5 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
+                <CheckCircle2 className="h-3.5 w-3.5" /> Grant Access
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

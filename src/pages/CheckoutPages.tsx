@@ -13,15 +13,15 @@ import { formatINR } from '../data/catalog';
 import { ProductCover } from '../components/ProductCover';
 import { AppLink } from '../components/AppLink';
 import type { Order } from '../types/store';
-
-interface ServerQuote {
-  items: { productId: string; title: string; pricePaise: number; fileFormat: string; version: string }[];
-  subtotalPaise: number;
-  discountPaise: number;
-  appliedCoupon?: string;
-  taxPaise: number;
-  totalPaise: number;
-}
+import {
+  createCheckoutOrder,
+  fetchCheckoutQuote,
+  fetchOrderInvoice,
+  verifyCheckoutPayment,
+  type ServerQuoteResponse,
+} from '../lib/commerceApi';
+import type { InvoiceRecord } from '../shared/commerce';
+import { InvoiceModal } from '../components/InvoiceModal';
 
 export const CartPage: React.FC = () => {
   const { cart, products, removeFromCart } = useStore();
@@ -122,11 +122,50 @@ export const CartPage: React.FC = () => {
   );
 };
 
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => {
+      open: () => void;
+      on: (event: string, handler: (res: unknown) => void) => void;
+    };
+  }
+}
+
+function loadRazorpayCheckoutScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (window.Razorpay) {
+      resolve(true);
+      return;
+    }
+    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(true));
+      existing.addEventListener('error', () => resolve(false));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
+function toLegacyOrderItems(quote: ServerQuoteResponse) {
+  return quote.items.map((it) => ({
+    productId: it.itemId,
+    title: it.title,
+    pricePaise: it.unitPricePaise,
+    fileFormat: it.itemType === 'product' ? 'PDF' : 'CBT',
+    version: '1.0',
+  }));
+}
+
 export const CheckoutPage: React.FC = () => {
   const {
     cart,
     session,
-    settings,
     clearCart,
     recordCompletedOrder,
     navigate,
@@ -140,38 +179,33 @@ export const CheckoutPage: React.FC = () => {
   const [acceptedTerms, setAcceptedTerms] = useState(true);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
-  const [quote, setQuote] = useState<ServerQuote | null>(null);
+  const [quote, setQuote] = useState<ServerQuoteResponse | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState('');
   const [processing, setProcessing] = useState(false);
+  const [idempotencyKey] = useState(() => `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
 
   const [pendingDemoOrder, setPendingDemoOrder] = useState<{
     orderId: string;
     invoiceNumber: string;
     razorpayOrderId: string;
-    quote: ServerQuote;
+    quote: ServerQuoteResponse;
   } | null>(null);
 
   const productIds = cart.map((c) => c.productId);
 
-  const fetchServerQuote = async (code?: string) => {
+  const loadQuote = async (code?: string) => {
     if (productIds.length === 0) return;
     setQuoteLoading(true);
     setQuoteError('');
     try {
-      const res = await fetch('/api/checkout/quote', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productIds,
-          couponCode: code || undefined,
-          gstEnabled: settings.gstEnabled,
-          gstRatePercent: settings.gstRatePercent,
-        }),
+      const data = await fetchCheckoutQuote({
+        productIds,
+        couponCode: code || undefined,
+        customerEmail: email.includes('@') ? email.trim() : undefined,
       });
-      const data = await res.json();
       if (data.quote) setQuote(data.quote);
-      if (!res.ok) {
+      if (!data.ok) {
         setQuoteError(data.error || 'Could not apply coupon.');
       } else if (code) {
         setAppliedCoupon(code.trim().toUpperCase());
@@ -185,9 +219,9 @@ export const CheckoutPage: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchServerQuote();
+    void loadQuote();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cart.length, settings.gstEnabled, settings.gstRatePercent]);
+  }, [cart.length]);
 
   if (cart.length === 0 && !pendingDemoOrder) {
     return (
@@ -211,45 +245,48 @@ export const CheckoutPage: React.FC = () => {
       notify('Please accept the Terms and Digital Delivery Policy.', 'error');
       return;
     }
+    if (phone.trim().length < 7) {
+      notify('Please enter a valid mobile number for digital receipt & recovery.', 'error');
+      return;
+    }
     setProcessing(true);
     try {
-      const res = await fetch('/api/checkout/create-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productIds,
-          couponCode: appliedCoupon || undefined,
-          customerName: name.trim(),
-          customerEmail: email.trim(),
-          customerPhone: phone.trim() || undefined,
-          customerState: stateName.trim() || undefined,
-          acceptedTerms: true,
-        }),
+      const data = await createCheckoutOrder({
+        productIds,
+        couponCode: appliedCoupon || undefined,
+        customerName: name.trim(),
+        customerEmail: email.trim(),
+        customerPhone: phone.trim(),
+        customerState: stateName.trim() || undefined,
+        userId: session?.uid,
+        isGuest: !session,
+        idempotencyKey,
+        acceptedTerms: true,
       });
-      const data = await res.json();
-      if (!res.ok) {
+      if (!data.ok || !data.orderId || !data.invoiceNumber) {
         notify(data.error || 'Order validation failed.', 'error');
         return;
       }
 
-      if (data.freeOrder) {
+      const activeQuote = data.quote || quote;
+      if (data.freeOrder && activeQuote) {
         const order: Order = {
           id: data.orderId,
           invoiceNumber: data.invoiceNumber,
-          userId: session?.uid || 'demo-customer-01',
+          userId: session?.uid || `guest:${email.trim().toLowerCase()}`,
           userName: name.trim(),
-          userEmail: email.trim(),
-          userPhone: phone.trim() || undefined,
+          userEmail: email.trim().toLowerCase(),
+          userPhone: phone.trim(),
           userState: stateName.trim() || undefined,
-          items: data.quote.items,
-          subtotalPaise: 0,
-          discountPaise: 0,
+          items: toLegacyOrderItems(activeQuote),
+          subtotalPaise: activeQuote.subtotalPaise,
+          discountPaise: activeQuote.discountPaise,
           taxPaise: 0,
           totalPaise: 0,
           currency: 'INR',
           paymentStatus: 'captured',
           paymentMethod: 'Free Order (Zero Value)',
-          mode: data.mode,
+          mode: 'demo',
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
@@ -259,18 +296,78 @@ export const CheckoutPage: React.FC = () => {
         return;
       }
 
-      if (data.mode === 'demo') {
+      if (data.mode === 'demo' && activeQuote && data.razorpayOrderId) {
         setPendingDemoOrder({
           orderId: data.orderId,
           invoiceNumber: data.invoiceNumber,
           razorpayOrderId: data.razorpayOrderId,
-          quote: data.quote,
+          quote: activeQuote,
         });
+        return;
+      }
+
+      // Official Razorpay Hosted Checkout (UPI, cards, net banking, wallets)
+      if (data.razorpayKeyId && data.razorpayOrderId && activeQuote) {
+        const loaded = await loadRazorpayCheckoutScript();
+        if (!loaded || !window.Razorpay) {
+          notify('Could not load Razorpay Checkout. Check your connection and try again.', 'error');
+          return;
+        }
+        const rzp = new window.Razorpay({
+          key: data.razorpayKeyId,
+          amount: data.amountPaise,
+          currency: 'INR',
+          name: 'NETDigital',
+          description: `Order ${data.orderId}`,
+          order_id: data.razorpayOrderId,
+          prefill: {
+            name: name.trim(),
+            email: email.trim(),
+            contact: phone.trim(),
+          },
+          theme: { color: '#0B132B' },
+          handler: async (resp: {
+            razorpay_order_id?: string;
+            razorpay_payment_id?: string;
+            razorpay_signature?: string;
+          }) => {
+            const vRes = await verifyCheckoutPayment({
+              orderId: data.orderId!,
+              razorpayOrderId: resp.razorpay_order_id,
+              razorpayPaymentId: resp.razorpay_payment_id,
+              razorpaySignature: resp.razorpay_signature,
+            });
+            const order: Order = {
+              id: data.orderId!,
+              invoiceNumber: data.invoiceNumber!,
+              userId: session?.uid || `guest:${email.trim().toLowerCase()}`,
+              userName: name.trim(),
+              userEmail: email.trim().toLowerCase(),
+              userPhone: phone.trim(),
+              userState: stateName.trim() || undefined,
+              items: toLegacyOrderItems(activeQuote),
+              couponCode: activeQuote.appliedCoupon,
+              subtotalPaise: activeQuote.subtotalPaise,
+              discountPaise: activeQuote.discountPaise,
+              taxPaise: activeQuote.taxPaise,
+              totalPaise: activeQuote.totalPaise,
+              currency: 'INR',
+              paymentStatus: vRes.paymentStatus === 'captured' ? 'captured' : 'failed',
+              paymentMethod: 'Razorpay Hosted Checkout',
+              razorpayOrderId: data.razorpayOrderId,
+              razorpayPaymentId: vRes.razorpayPaymentId,
+              mode: data.mode === 'live' ? 'live' : 'test',
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+            recordCompletedOrder(order);
+            if (vRes.paymentStatus === 'captured') clearCart();
+            navigate({ page: 'payment-status', orderId: order.id });
+          },
+        });
+        rzp.open();
       } else {
-        notify(
-          `Razorpay order ${data.razorpayOrderId} created in ${data.mode} mode. Connect Razorpay Checkout script for live modal.`,
-          'info'
-        );
+        notify('Gateway keys are not configured for hosted checkout.', 'error');
       }
     } catch {
       notify('Network error creating order.', 'error');
@@ -283,24 +380,19 @@ export const CheckoutPage: React.FC = () => {
     if (!pendingDemoOrder) return;
     setProcessing(true);
     try {
-      const res = await fetch('/api/checkout/verify-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId: pendingDemoOrder.orderId,
-          demoOutcome: outcome,
-        }),
+      const data = await verifyCheckoutPayment({
+        orderId: pendingDemoOrder.orderId,
+        demoOutcome: outcome,
       });
-      const data = await res.json();
       const order: Order = {
         id: pendingDemoOrder.orderId,
         invoiceNumber: pendingDemoOrder.invoiceNumber,
-        userId: session?.uid || 'demo-customer-01',
+        userId: session?.uid || `guest:${email.trim().toLowerCase()}`,
         userName: name.trim(),
-        userEmail: email.trim(),
-        userPhone: phone.trim() || undefined,
+        userEmail: email.trim().toLowerCase(),
+        userPhone: phone.trim(),
         userState: stateName.trim() || undefined,
-        items: pendingDemoOrder.quote.items,
+        items: toLegacyOrderItems(pendingDemoOrder.quote),
         couponCode: pendingDemoOrder.quote.appliedCoupon,
         subtotalPaise: pendingDemoOrder.quote.subtotalPaise,
         discountPaise: pendingDemoOrder.quote.discountPaise,
@@ -308,7 +400,7 @@ export const CheckoutPage: React.FC = () => {
         totalPaise: pendingDemoOrder.quote.totalPaise,
         currency: 'INR',
         paymentStatus: data.paymentStatus === 'captured' ? 'captured' : 'failed',
-        paymentMethod: 'Razorpay Simulator (Demo Mode)',
+        paymentMethod: 'Razorpay Simulator (Test Mode)',
         razorpayOrderId: pendingDemoOrder.razorpayOrderId,
         razorpayPaymentId: data.razorpayPaymentId,
         mode: 'demo',
@@ -330,7 +422,7 @@ export const CheckoutPage: React.FC = () => {
     <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
       <div className="mb-9 border-b border-[#0B132B]/10 pb-6 dark:border-white/10">
         <p className="text-xs font-medium tracking-[0.12em] text-[#8C6D14] dark:text-[#D4AF37]">
-          Server-Validated Checkout · INR (₹)
+          Instant Digital Delivery · No Shipping Address Required · INR (₹)
         </p>
         <h1 className="font-editorial mt-1.5 text-3xl font-semibold tracking-tight text-[#0B132B] sm:text-4xl dark:text-[#FAF9F6]">
           Secure Checkout
@@ -341,13 +433,14 @@ export const CheckoutPage: React.FC = () => {
         <div className="mx-auto max-w-lg border border-[#D4AF37]/45 bg-white p-8 text-center space-y-5 dark:bg-[#0E1833]">
           <Lock className="mx-auto h-8 w-8 text-[#8C6D14] dark:text-[#D4AF37]" />
           <h2 className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-            Demo Payment Verification
+            Test Payment Verification
           </h2>
           <p className="text-sm text-[#64748B] dark:text-[#B0BBD0]">
-            No real charge occurs. Test how NEToday confirms Razorpay signatures, unlocks private PDF entitlements, or handles incomplete payments.
+            No real charge occurs. Test how NETDigital verifies payments, unlocks PDFs and mock tests, issues invoices, or handles failed payments.
           </p>
           <div className="border border-[#0B132B]/10 bg-[#FAF9F6] p-4 text-left text-xs font-mono space-y-1.5 dark:border-white/10 dark:bg-[#0B132B]">
             <p>Order ID: {pendingDemoOrder.orderId}</p>
+            <p>Invoice: {pendingDemoOrder.invoiceNumber}</p>
             <p>Gateway Ref: {pendingDemoOrder.razorpayOrderId}</p>
             <p className="pt-1 text-sm font-bold text-[#0B132B] dark:text-[#FAF9F6]">
               Payable: {formatINR(pendingDemoOrder.quote.totalPaise)}
@@ -357,7 +450,7 @@ export const CheckoutPage: React.FC = () => {
             <button
               type="button"
               disabled={processing}
-              onClick={() => resolveDemoPayment('success')}
+              onClick={() => void resolveDemoPayment('success')}
               className="min-h-[44px] bg-[#059669] px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
             >
               Simulate Success
@@ -365,7 +458,7 @@ export const CheckoutPage: React.FC = () => {
             <button
               type="button"
               disabled={processing}
-              onClick={() => resolveDemoPayment('failed')}
+              onClick={() => void resolveDemoPayment('failed')}
               className="min-h-[44px] border border-rose-300 bg-white px-4 py-3 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60 dark:border-rose-900 dark:bg-[#0B132B] dark:text-rose-400"
             >
               Simulate Failure
@@ -377,7 +470,7 @@ export const CheckoutPage: React.FC = () => {
           <div className="space-y-6 lg:col-span-7">
             <div className="border border-[#0B132B]/12 bg-white p-7 space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
               <h2 className="font-editorial text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-                Reader Details
+                Digital Delivery Details
               </h2>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
@@ -395,7 +488,7 @@ export const CheckoutPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                    Email address
+                    Email address (receipt &amp; access)
                   </label>
                   <input
                     type="email"
@@ -408,10 +501,12 @@ export const CheckoutPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                    Phone (optional)
+                    Mobile number
                   </label>
                   <input
                     type="tel"
+                    required
+                    minLength={7}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+91 98620..."
@@ -420,7 +515,7 @@ export const CheckoutPage: React.FC = () => {
                 </div>
                 <div className="sm:col-span-2">
                   <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                    State / UT
+                    State / UT (optional)
                   </label>
                   <input
                     type="text"
@@ -439,7 +534,7 @@ export const CheckoutPage: React.FC = () => {
                   className="mt-0.5 accent-[#0B132B] dark:accent-[#D4AF37]"
                 />
                 <span>
-                  I accept the Terms &amp; Conditions and Refund Policy, and understand that digital PDFs are delivered securely inside my personal library via short-lived signed links.
+                  I accept the Terms &amp; Conditions and Digital Delivery Policy. PDFs and mock tests unlock automatically after server-side payment verification.
                 </span>
               </label>
             </div>
@@ -453,10 +548,10 @@ export const CheckoutPage: React.FC = () => {
 
               <ul className="divide-y divide-[#0B132B]/10 text-sm dark:divide-white/10">
                 {quote?.items.map((item) => (
-                  <li key={item.productId} className="flex items-start justify-between gap-3 py-3">
+                  <li key={`${item.itemType}-${item.itemId}`} className="flex items-start justify-between gap-3 py-3">
                     <span className="text-[#0B132B] dark:text-[#E6DFCE]">{item.title}</span>
                     <span className="font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6] shrink-0">
-                      {formatINR(item.pricePaise)}
+                      {formatINR(item.unitPricePaise)}
                     </span>
                   </li>
                 ))}
@@ -470,13 +565,13 @@ export const CheckoutPage: React.FC = () => {
                       type="text"
                       value={couponInput}
                       onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                      placeholder="WELCOME10"
+                      placeholder="NETODAY10"
                       className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] py-2.5 pl-9 pr-3 text-xs font-mono uppercase text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
                     />
                   </div>
                   <button
                     type="button"
-                    onClick={() => fetchServerQuote(couponInput)}
+                    onClick={() => void loadQuote(couponInput)}
                     disabled={quoteLoading}
                     className="border border-[#0B132B]/25 px-4 py-2 text-xs font-semibold text-[#0B132B] hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
                   >
@@ -497,9 +592,9 @@ export const CheckoutPage: React.FC = () => {
                     <span>-{formatINR(quote?.discountPaise ?? 0)}</span>
                   </div>
                 )}
-                {settings.gstEnabled && (
+                {(quote?.taxPaise ?? 0) > 0 && (
                   <div className="flex justify-between text-[#64748B] dark:text-[#94A3B8]">
-                    <span>GST ({settings.gstRatePercent}%)</span>
+                    <span>GST ({quote?.taxRatePercent}%)</span>
                     <span>{formatINR(quote?.taxPaise ?? 0)}</span>
                   </div>
                 )}
@@ -524,7 +619,7 @@ export const CheckoutPage: React.FC = () => {
                 </span>
               </button>
               <p className="text-center text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                Pricing verified strictly on the server. Card and UPI details never touch our servers.
+                UPI, cards, net banking &amp; wallets via Razorpay hosted checkout. Card details never touch our servers.
               </p>
             </div>
           </aside>
@@ -535,8 +630,9 @@ export const CheckoutPage: React.FC = () => {
 };
 
 export const PaymentStatusPage: React.FC<{ orderId?: string }> = ({ orderId }) => {
-  const { orders, entitlements, requestSecureDownload, navigate } = useStore();
+  const { orders, entitlements, requestSecureDownload, session, notify } = useStore();
   const order = orders.find((o) => o.id === orderId) || orders[0];
+  const [invoice, setInvoice] = useState<InvoiceRecord | null>(null);
 
   if (!order) {
     return (
@@ -555,6 +651,18 @@ export const PaymentStatusPage: React.FC<{ orderId?: string }> = ({ orderId }) =
   const ok = order.paymentStatus === 'captured';
   const orderEnts = entitlements.filter((e) => e.orderId === order.id);
 
+  const openInvoice = async () => {
+    const res = await fetchOrderInvoice(order.id, {
+      userId: session?.uid || `guest:${order.userEmail.toLowerCase()}`,
+      email: order.userEmail,
+    });
+    if (!res.ok || !res.invoice) {
+      notify(res.error || 'Invoice not available yet.', 'error');
+      return;
+    }
+    setInvoice(res.invoice);
+  };
+
   return (
     <div className="mx-auto max-w-2xl px-4 py-16 sm:px-6">
       <div className="border border-[#D4AF37]/40 bg-white p-9 space-y-6 text-center dark:bg-[#0E1833]">
@@ -568,11 +676,11 @@ export const PaymentStatusPage: React.FC<{ orderId?: string }> = ({ orderId }) =
             {ok ? 'Payment Verified' : 'Action Required'}
           </p>
           <h1 className="font-editorial mt-1.5 text-3xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-            {ok ? 'Your Editions Are Ready' : 'Payment Incomplete'}
+            {ok ? 'Your Digital Access Is Ready' : 'Payment Incomplete'}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
             {ok
-              ? 'Your purchase entitlement is now active. Download your watermarked PDF below or anytime from your Personal Library.'
+              ? 'Your purchase entitlement is now active. View your receipt, download PDFs, or launch mock tests from your dashboard.'
               : 'The payment could not be confirmed. You may retry safely from checkout.'}
           </p>
         </div>
@@ -617,20 +725,31 @@ export const PaymentStatusPage: React.FC<{ orderId?: string }> = ({ orderId }) =
         )}
 
         <div className="flex flex-wrap justify-center gap-3 pt-2">
+          {ok && (
+            <button
+              type="button"
+              onClick={() => void openInvoice()}
+              className="border border-[#D4AF37] px-5 py-3 text-sm font-semibold text-[#8C6D14] hover:bg-[#D4AF37]/10 dark:text-[#D4AF37]"
+            >
+              View Invoice
+            </button>
+          )}
           <AppLink
             to={{ page: 'dashboard', tab: 'downloads' }}
             className="bg-[#0B132B] px-6 py-3 text-sm font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B]"
           >
-            Open Personal Library
+            My Downloads
           </AppLink>
           <AppLink
-            to={{ page: 'products' }}
+            to={{ page: 'dashboard', tab: 'exams' }}
             className="border border-[#0B132B]/25 px-6 py-3 text-sm font-semibold text-[#0B132B] dark:border-white/25 dark:text-[#FAF9F6]"
           >
-            Continue Browsing
+            My Mock Tests
           </AppLink>
         </div>
       </div>
+
+      {invoice && <InvoiceModal invoice={invoice} onClose={() => setInvoice(null)} />}
     </div>
   );
 };

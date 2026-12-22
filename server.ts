@@ -6,13 +6,15 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
-import { SERVER_CATALOG, calculateServerTotals } from './src/server/pricing.ts';
+import { SERVER_CATALOG } from './src/server/pricing.ts';
 import { generateBrandedA4Pdf } from './src/server/pdfEngine.ts';
 import { isPreviewHost, isRouteGone, parsePathToRoute, resolveRedirect } from './src/shared/routes.ts';
 import { generateRobotsTxt, generateSitemapXml } from './src/shared/seo.ts';
 import { SEO_CATEGORIES, SEO_PRODUCTS } from './src/shared/seoCatalog.ts';
 import { renderGoneHtml, renderSsrHtml } from './src/shared/ssrRenderer.ts';
 import { registerPhase3BinaryRoutes, registerPhase3Routes } from './src/server/productRoutes.ts';
+import { registerPhase4Routes } from './src/server/examRoutes.ts';
+import { registerPhase5RawWebhookRoute, registerPhase5Routes } from './src/server/commerceRoutes.ts';
 import {
   formatFileSize,
   hasPdfMagicBytes,
@@ -81,25 +83,7 @@ const ai = GEMINI_API_KEY
     })
   : null;
 
-// In-memory stores for idempotency & lightweight preview state
-const processedWebhookEvents = new Set<string>();
-const pendingServerOrders = new Map<
-  string,
-  {
-    orderId: string;
-    totalPaise: number;
-    subtotalPaise: number;
-    discountPaise: number;
-    taxPaise: number;
-    items: { productId: string; title: string; pricePaise: number; fileFormat: string; version: string }[];
-    userEmail: string;
-    userName: string;
-    razorpayOrderId: string;
-    mode: string;
-    createdAt: string;
-    status: 'pending' | 'captured' | 'failed';
-  }
->();
+// Phase 5 persistent commerce ledger lives in src/server/commerceStore.ts
 
 // Runtime dynamic slug redirect maps & HTTP 410 Gone paths (supplement src/shared/routes.ts)
 const dynamicProductRedirects = new Map<string, string>();
@@ -380,56 +364,15 @@ async function startServer() {
     next();
   });
 
-  // Raw-body route for Razorpay webhooks MUST come before express.json()
-  app.post(
-    '/api/webhooks/razorpay',
-    express.raw({ type: 'application/json', limit: '512kb' }),
-    (req: Request, res: Response) => {
-      const signature = req.headers['x-razorpay-signature'];
-      const eventId = (req.headers['x-razorpay-event-id'] as string) || '';
-
-      if (!RAZORPAY_WEBHOOK_SECRET) {
-        return res.status(503).json({
-          ok: false,
-          error: 'Webhook secret not configured on server. Set RAZORPAY_WEBHOOK_SECRET in Settings > Secrets.',
-        });
-      }
-
-      if (typeof signature !== 'string' || !Buffer.isBuffer(req.body)) {
-        return res.status(400).json({ ok: false, error: 'Missing webhook signature or raw body.' });
-      }
-
-      const expectedSig = crypto
-        .createHmac('sha256', RAZORPAY_WEBHOOK_SECRET)
-        .update(req.body)
-        .digest('hex');
-
-      if (!timingSafeEqualHex(signature, expectedSig)) {
-        return res.status(401).json({ ok: false, error: 'Invalid webhook signature.' });
-      }
-
-      if (eventId && processedWebhookEvents.has(eventId)) {
-        return res.status(200).json({ ok: true, duplicate: true });
-      }
-      if (eventId) processedWebhookEvents.add(eventId);
-
-      try {
-        const event = JSON.parse(req.body.toString('utf8'));
-        const eventType = event?.event || 'unknown';
-        const entityOrderId = event?.payload?.payment?.entity?.order_id;
-        if (eventType === 'payment.captured' && entityOrderId) {
-          for (const order of pendingServerOrders.values()) {
-            if (order.razorpayOrderId === entityOrderId) {
-              order.status = 'captured';
-            }
-          }
-        }
-        return res.status(200).json({ ok: true, received: eventType });
-      } catch {
-        return res.status(400).json({ ok: false, error: 'Malformed webhook payload.' });
-      }
-    }
-  );
+  // Phase 5 raw-body Razorpay webhook route MUST come before express.json()
+  registerPhase5RawWebhookRoute(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
+    storeMode: STORE_MODE,
+    appUrl: APP_URL,
+  });
 
   // Binary PDF upload route for admins MUST come before express.json()
   app.post(
@@ -520,6 +463,24 @@ async function startServer() {
     storeMode: STORE_MODE,
     signDownloadToken,
     verifyDownloadToken,
+  });
+
+  // Phase 4 CBT Examination Engine, Question Bank, Generator, Scheduler & Analytics routes
+  registerPhase4Routes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
+  });
+
+  // Phase 5 Razorpay Payments, Orders, Coupons, Invoices, Refunds & Revenue Analytics routes
+  registerPhase5Routes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
+    storeMode: STORE_MODE,
+    appUrl: APP_URL,
   });
 
   // ---------------------------------------------------------------------------
@@ -1674,255 +1635,7 @@ async function startServer() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // Server-Validated Pricing & Coupon Preview
-  // ---------------------------------------------------------------------------
-  const priceQuoteSchema = z.object({
-    productIds: z.array(z.string().min(1).max(80)).min(1).max(20),
-    couponCode: z.string().max(40).optional(),
-    gstEnabled: z.boolean().optional(),
-    gstRatePercent: z.number().min(0).max(28).optional(),
-  });
-
-  app.post('/api/checkout/quote', (req: Request, res: Response) => {
-    const parsed = priceQuoteSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ ok: false, error: 'Invalid cart payload.' });
-    }
-    const result = calculateServerTotals(
-      parsed.data.productIds,
-      parsed.data.couponCode,
-      Boolean(parsed.data.gstEnabled),
-      parsed.data.gstRatePercent || 0
-    );
-    if (result.error) {
-      return res.status(400).json({ ok: false, error: result.error, quote: result });
-    }
-    return res.json({ ok: true, quote: result });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Create Order (Server Calculates Totals — Never Trusts Browser Prices)
-  // ---------------------------------------------------------------------------
-  const createOrderSchema = z.object({
-    productIds: z.array(z.string().min(1).max(80)).min(1).max(20),
-    couponCode: z.string().max(40).optional(),
-    customerName: z.string().min(2).max(120),
-    customerEmail: z.string().email().max(160),
-    customerPhone: z.string().max(32).optional(),
-    customerState: z.string().max(80).optional(),
-    acceptedTerms: z.literal(true),
-  });
-
-  app.post('/api/checkout/create-order', async (req: Request, res: Response) => {
-    if (!checkRateLimit(`order:${getClientIp(req)}`, 20, 60_000)) {
-      return res.status(429).json({ ok: false, error: 'Too many order attempts. Please wait a minute.' });
-    }
-
-    const parsed = createOrderSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Please complete all required billing details and accept terms.',
-      });
-    }
-
-    const quote = calculateServerTotals(parsed.data.productIds, parsed.data.couponCode);
-    if (quote.error) {
-      return res.status(400).json({ ok: false, error: quote.error });
-    }
-
-    const seq = Math.floor(1050 + Math.random() * 8900);
-    const orderId = `ORD-NT-${new Date().getFullYear()}-${seq}`;
-    const invoiceNumber = `INV-NT-${String(new Date().getFullYear()).slice(-2)}-${seq}`;
-
-    // Zero-value order for free resources — bypasses Razorpay cleanly
-    if (quote.totalPaise === 0) {
-      pendingServerOrders.set(orderId, {
-        orderId,
-        totalPaise: 0,
-        subtotalPaise: 0,
-        discountPaise: 0,
-        taxPaise: 0,
-        items: quote.items,
-        userEmail: parsed.data.customerEmail,
-        userName: parsed.data.customerName,
-        razorpayOrderId: 'FREE_ZERO_VALUE',
-        mode: STORE_MODE,
-        createdAt: new Date().toISOString(),
-        status: 'captured',
-      });
-
-      return res.json({
-        ok: true,
-        freeOrder: true,
-        orderId,
-        invoiceNumber,
-        currency: 'INR',
-        mode: STORE_MODE,
-        quote,
-        paymentStatus: 'captured',
-      });
-    }
-
-    // If Razorpay credentials exist on server, create a real Razorpay order
-    if (RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET) {
-      try {
-        const authHeader = Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64');
-        const rzRes = await fetch('https://api.razorpay.com/v1/orders', {
-          method: 'POST',
-          headers: {
-            Authorization: `Basic ${authHeader}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            amount: quote.totalPaise,
-            currency: 'INR',
-            receipt: orderId,
-            notes: { store: 'NEToday Digital Store', customer: parsed.data.customerEmail },
-          }),
-        });
-        const rzData = (await rzRes.json()) as { id?: string; error?: { description?: string } };
-        if (!rzRes.ok || !rzData.id) {
-          return res.status(502).json({
-            ok: false,
-            error: rzData?.error?.description || 'Failed to create Razorpay order.',
-          });
-        }
-
-        pendingServerOrders.set(orderId, {
-          orderId,
-          totalPaise: quote.totalPaise,
-          subtotalPaise: quote.subtotalPaise,
-          discountPaise: quote.discountPaise,
-          taxPaise: quote.taxPaise,
-          items: quote.items,
-          userEmail: parsed.data.customerEmail,
-          userName: parsed.data.customerName,
-          razorpayOrderId: rzData.id,
-          mode: (process.env.RAZORPAY_MODE || 'test').toLowerCase(),
-          createdAt: new Date().toISOString(),
-          status: 'pending',
-        });
-
-        return res.json({
-          ok: true,
-          freeOrder: false,
-          orderId,
-          invoiceNumber,
-          razorpayOrderId: rzData.id,
-          razorpayKeyId: RAZORPAY_KEY_ID,
-          amountPaise: quote.totalPaise,
-          currency: 'INR',
-          mode: (process.env.RAZORPAY_MODE || 'test').toLowerCase(),
-          quote,
-        });
-      } catch {
-        return res.status(502).json({ ok: false, error: 'Unable to reach Razorpay API.' });
-      }
-    }
-
-    // Fallback in Demo Mode ONLY (never simulate in live mode)
-    if (STORE_MODE === 'live') {
-      return res.status(503).json({
-        ok: false,
-        error: 'Live payments require RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET configured on server.',
-      });
-    }
-
-    const demoRazorpayOrderId = `order_demo_${seq}`;
-    pendingServerOrders.set(orderId, {
-      orderId,
-      totalPaise: quote.totalPaise,
-      subtotalPaise: quote.subtotalPaise,
-      discountPaise: quote.discountPaise,
-      taxPaise: quote.taxPaise,
-      items: quote.items,
-      userEmail: parsed.data.customerEmail,
-      userName: parsed.data.customerName,
-      razorpayOrderId: demoRazorpayOrderId,
-      mode: 'demo',
-      createdAt: new Date().toISOString(),
-      status: 'pending',
-    });
-
-    return res.json({
-      ok: true,
-      freeOrder: false,
-      orderId,
-      invoiceNumber,
-      razorpayOrderId: demoRazorpayOrderId,
-      amountPaise: quote.totalPaise,
-      currency: 'INR',
-      mode: 'demo',
-      quote,
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Verify Payment Signature (Real HMAC in test/live, isolated simulation in demo)
-  // ---------------------------------------------------------------------------
-  const verifyPaymentSchema = z.object({
-    orderId: z.string().min(3).max(80),
-    razorpayOrderId: z.string().max(100).optional(),
-    razorpayPaymentId: z.string().max(100).optional(),
-    razorpaySignature: z.string().max(200).optional(),
-    demoOutcome: z.enum(['success', 'failed']).optional(),
-  });
-
-  app.post('/api/checkout/verify-payment', (req: Request, res: Response) => {
-    const parsed = verifyPaymentSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ ok: false, error: 'Invalid verification payload.' });
-    }
-
-    const order = pendingServerOrders.get(parsed.data.orderId);
-    if (!order) {
-      return res.status(404).json({ ok: false, error: 'Order not found on server.' });
-    }
-
-    if (order.mode === 'demo' && STORE_MODE !== 'live') {
-      if (parsed.data.demoOutcome === 'failed') {
-        order.status = 'failed';
-        return res.json({ ok: true, paymentStatus: 'failed', mode: 'demo', orderId: order.orderId });
-      }
-      order.status = 'captured';
-      return res.json({
-        ok: true,
-        paymentStatus: 'captured',
-        mode: 'demo',
-        orderId: order.orderId,
-        razorpayPaymentId: `pay_demo_${Date.now()}`,
-      });
-    }
-
-    // Strict real Razorpay HMAC-SHA256 verification
-    if (!RAZORPAY_KEY_SECRET || !parsed.data.razorpayOrderId || !parsed.data.razorpayPaymentId || !parsed.data.razorpaySignature) {
-      return res.status(400).json({ ok: false, error: 'Missing Razorpay payment signature fields.' });
-    }
-    if (parsed.data.razorpayOrderId !== order.razorpayOrderId) {
-      return res.status(400).json({ ok: false, error: 'Razorpay order ID mismatch.' });
-    }
-
-    const expected = crypto
-      .createHmac('sha256', RAZORPAY_KEY_SECRET)
-      .update(`${parsed.data.razorpayOrderId}|${parsed.data.razorpayPaymentId}`)
-      .digest('hex');
-
-    if (!timingSafeEqualHex(parsed.data.razorpaySignature, expected)) {
-      order.status = 'failed';
-      return res.status(401).json({ ok: false, error: 'Payment signature verification failed.' });
-    }
-
-    order.status = 'captured';
-    return res.json({
-      ok: true,
-      paymentStatus: 'captured',
-      mode: order.mode,
-      orderId: order.orderId,
-      razorpayPaymentId: parsed.data.razorpayPaymentId,
-    });
-  });
+  // (Superseded legacy /api/checkout/* routes are now handled by registerPhase5Routes above.)
 
   // ---------------------------------------------------------------------------
   // Short-Lived Signed PDF Download Delivery (5–10 Minute TTL)
