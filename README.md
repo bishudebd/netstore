@@ -1,7 +1,7 @@
 # NEToday Digital Store — Cloudflare Workers & Supabase Production Guide
 
 **Brand:** NEToday Digital Store  
-**Managed by:** BorokFy Technologies (`https://store.netoday.in`)  
+**Managed by:** BorokFy Technologies (`https://shop.netoday.in`)  
 **Framework:** React 19 + Vite 8 + TypeScript + Tailwind CSS v4 (deployed with Cloudflare Workers Static Assets — no Next.js experimental adapters, no Vercel runtime).
 
 ---
@@ -10,7 +10,7 @@
 
 - **Hosting & APIs:** Cloudflare Workers (`worker/index.ts`) using pure Fetch API & Web Crypto API (`nodejs_compat` enabled in `wrangler.jsonc`).
 - **Database, Auth & Private Files:** Supabase PostgreSQL (`supabase/migrations/0001_initial_schema.sql`), Supabase Auth, and private Storage bucket `paid-pdfs` (`0002_rls_and_storage.sql`).
-- **Payments:** Razorpay Orders API + raw-body HMAC-SHA256 webhook verification (`https://store.netoday.in/api/webhooks/razorpay`) + idempotent atomic PostgreSQL transaction (`confirm_captured_payment`).
+- **Payments:** Razorpay Orders API + raw-body HMAC-SHA256 webhook verification (`https://shop.netoday.in/api/webhooks/razorpay`) + idempotent atomic PostgreSQL transaction (`confirm_captured_payment`).
 - **AI:** Google Gemini API (`gemini-helium`) via server-side Fetch (`store: false`).
 - **Automation:** Cloudflare Cron Triggers (`0 18 * * *`, `*/30 * * * *`, `0 * * * *`) running small, resumable free-tier-safe batches.
 - **Large PDFs:** Streamed directly between browser and Supabase private storage via short-lived signed URLs (upload & download), never buffered through Cloudflare Worker memory.
@@ -86,11 +86,11 @@ Start with `STORE_MODE="demo"` and `RAZORPAY_MODE="test"` in `wrangler.jsonc`.
 
 ### 10. Connect Custom Domain `store.netoday.in`
 In **Cloudflare Dashboard → Workers → `netoday-digital-store` → Settings → Domains & Routes**:
-Add Custom Domain `store.netoday.in` (Cloudflare provisions TLS/SSL automatically when `netoday.in` DNS is managed on Cloudflare).
+Add Custom Domain `shop.netoday.in` (Cloudflare provisions TLS/SSL automatically when `netoday.in` DNS is managed on Cloudflare).
 
 ### 11. Configure Razorpay Webhooks
 In **Razorpay Dashboard → Settings → Webhooks → Add New Webhook**:
-- **URL:** `https://store.netoday.in/api/webhooks/razorpay`
+- **URL:** `https://shop.netoday.in/api/webhooks/razorpay`
 - **Secret:** Match `RAZORPAY_WEBHOOK_SECRET`
 - **Active Events:** `payment.captured`, `payment.failed`, `refund.processed`
 
