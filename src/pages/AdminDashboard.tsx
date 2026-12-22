@@ -29,10 +29,12 @@ import {
   Link2,
   Upload,
   CheckCircle2,
+  FileCheck2,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { AppLink } from '../components/AppLink';
 import { AdminSeoManager } from '../components/AdminSeoManager';
+import { AdminMockTestsPanel } from '../components/AdminMockTestsPanel';
 import {
   AdminPdfSourceModal,
   fetchAllAdminPdfs,
@@ -54,6 +56,7 @@ type AdminSection =
   | 'overview'
   | 'products'
   | 'categories'
+  | 'mock-tests'
   | 'ai-studio'
   | 'review-queue'
   | 'orders'
@@ -82,6 +85,7 @@ const ALL_SECTIONS: AdminSection[] = [
   'overview',
   'products',
   'categories',
+  'mock-tests',
   'ai-studio',
   'review-queue',
   'orders',
@@ -320,6 +324,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'products', label: 'Products', icon: Package },
     { id: 'categories', label: 'Categories', icon: FolderTree },
+    { id: 'mock-tests', label: 'Mock Tests', icon: FileCheck2 },
     { id: 'ai-studio', label: 'AI Product Studio', icon: Sparkles },
     { id: 'review-queue', label: 'Review Queue', icon: ClipboardCheck },
     { id: 'orders', label: 'Orders & Refunds', icon: ShoppingCart },
@@ -1476,6 +1481,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
 
           {/* SEO MANAGER */}
           {section === 'seo' && <AdminSeoManager />}
+          {section === 'mock-tests' && <AdminMockTestsPanel />}
 
           {/* INTEGRATIONS & SYSTEM HEALTH */}
           {section === 'integrations' && (

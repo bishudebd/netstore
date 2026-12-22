@@ -49,6 +49,7 @@ export const StoreFooter: React.FC = () => {
               <li><AppLink to={{ page: 'products' }} className="transition-colors hover:text-[#F9D978]">All Digital Editions</AppLink></li>
               <li><AppLink to={{ page: 'categories' }} className="transition-colors hover:text-[#F9D978]">Exam Categories</AppLink></li>
               <li><AppLink to={{ page: 'products', filter: 'bundles' }} className="transition-colors hover:text-[#F9D978]">Study Bundles</AppLink></li>
+              <li><AppLink to={{ page: 'mock-tests' }} className="transition-colors hover:text-[#F9D978]">Online Mock Tests</AppLink></li>
               <li><AppLink to={{ page: 'products', filter: 'free' }} className="transition-colors hover:text-[#F9D978]">Free Resources</AppLink></li>
               <li><AppLink to={{ page: 'blog' }} className="transition-colors hover:text-[#F9D978]">Study Journal</AppLink></li>
             </ul>

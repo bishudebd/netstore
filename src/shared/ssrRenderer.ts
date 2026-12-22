@@ -16,6 +16,7 @@ import {
   type SeoCatalogSource,
 } from './seo.ts';
 import { POLICY_PATH_MAP } from './routes.ts';
+import { INITIAL_MOCK_TESTS } from '../data/mockTests.ts';
 
 function renderHeaderHtml(): string {
   return `<header style="border-bottom:1px solid rgba(232,183,62,0.25);background:#071426;">
@@ -24,6 +25,7 @@ function renderHeaderHtml(): string {
       <nav aria-label="Primary navigation" style="display:flex;gap:1.25rem;font-size:0.85rem;">
         <a href="/products" style="color:#E2E8F0;text-decoration:none;">Study Bundles</a>
         <a href="/categories" style="color:#E2E8F0;text-decoration:none;">Exams</a>
+        <a href="/mock-tests" style="color:#E2E8F0;text-decoration:none;">Mock Tests</a>
         <a href="/free-resources" style="color:#E2E8F0;text-decoration:none;">Free Resources</a>
         <a href="/about" style="color:#E2E8F0;text-decoration:none;">About</a>
         <a href="/contact" style="color:#E2E8F0;text-decoration:none;">Contact</a>
@@ -228,6 +230,42 @@ export function renderSsrBodyContent(route: AppRoute, catalog?: SeoCatalogSource
         <p style="color:#64748B;">Exam strategies, career formatting guides, and platform releases.</p>
         ${list}
       </section>`;
+    }
+  } else if (route.page === 'mock-tests') {
+    const tests = INITIAL_MOCK_TESTS.filter((t) => t.published);
+    const cards = tests
+      .map(
+        (t) =>
+          `<article style="border:1px solid rgba(11,19,43,0.12);padding:1.25rem;background:#fff;">
+            <p style="font-size:0.75rem;color:#8C6D14;margin:0;">${escapeHtml(t.examCategory)} · ${t.questions.length} MCQs · ${t.durationMinutes} min</p>
+            <h2 style="margin:0.5rem 0;font-family:'Playfair Display',Georgia,serif;"><a href="/mock-test/${escapeHtml(t.slug)}" style="color:#0B132B;text-decoration:none;">${escapeHtml(t.title)}</a></h2>
+            <p style="font-size:0.875rem;color:#64748B;">${escapeHtml(t.description)}</p>
+            <p style="font-size:0.8rem;color:#0B132B;">+${t.marksPerQuestion} / -${t.negativeMarks} marking · ${escapeHtml(t.difficulty)}</p>
+          </article>`
+      )
+      .join('');
+    main = `<section style="max-width:80rem;margin:0 auto;padding:2.5rem 1.5rem;">
+      <h1 style="font-family:'Playfair Display',Georgia,serif;font-size:2.25rem;color:#0B132B;">Free Online Mock Tests</h1>
+      <p style="color:#64748B;">Timed practice tests for Tripura GK, LDC &amp; UDC, JRBT Group D, Banking, and SSC with instant scoring and detailed explanations.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem;margin-top:1.5rem;">${cards}</div>
+    </section>`;
+  } else if (route.page === 'mock-test') {
+    const test = INITIAL_MOCK_TESTS.find((t) => t.slug === route.slug && t.published);
+    if (!test) {
+      main = renderNotFoundInner(`/mock-test/${route.slug}`);
+    } else {
+      const sampleList = test.questions
+        .slice(0, 3)
+        .map((q, i) => `<li><strong>Q${i + 1}.</strong> ${escapeHtml(q.question)}</li>`)
+        .join('');
+      main = `<article style="max-width:56rem;margin:0 auto;padding:2.5rem 1.5rem;">
+        <p><a href="/mock-tests">← All Mock Tests</a></p>
+        <p style="font-size:0.75rem;color:#8C6D14;">${escapeHtml(test.examCategory)} · ${test.questions.length} MCQs · ${test.durationMinutes} min · +${test.marksPerQuestion}/-${test.negativeMarks}</p>
+        <h1 style="font-family:'Playfair Display',Georgia,serif;font-size:2.25rem;color:#0B132B;">${escapeHtml(test.title)}</h1>
+        <p style="line-height:1.7;color:#475569;">${escapeHtml(test.description)}</p>
+        <h2>Sample Questions Included</h2>
+        <ul>${sampleList}</ul>
+      </article>`;
     }
   } else if (route.page === 'policy') {
     const policy = SEO_POLICIES.find((p) => p.type === route.type);

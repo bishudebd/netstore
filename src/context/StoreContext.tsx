@@ -39,6 +39,7 @@ import {
   INITIAL_TICKETS,
   maskEmail,
 } from '../data/catalog';
+import { INITIAL_MOCK_TESTS } from '../data/mockTests';
 import type {
   AppRoute,
   AuditLog,
@@ -51,6 +52,9 @@ import type {
   EmailLog,
   EmailTemplate,
   Entitlement,
+  MockTest,
+  MockTestAttempt,
+  MockTestQuestion,
   Order,
   Product,
   ProductStatus,
@@ -109,6 +113,8 @@ const STORAGE_KEYS = {
   cart: 'netoday_cart',
   wishlist: 'netoday_wishlist',
   demoSession: 'netoday_demo_session',
+  mockTests: 'netoday_mock_tests',
+  mockAttempts: 'netoday_mock_attempts',
 };
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -163,6 +169,8 @@ interface StoreContextValue {
   automations: AutomationJob[];
   reviewQueue: ReviewQueueItem[];
   blogArticles: BlogArticle[];
+  mockTests: MockTest[];
+  mockTestAttempts: MockTestAttempt[];
   auditLogs: AuditLog[];
   settings: WebsiteSettings;
   integrationStatus: IntegrationStatus | null;
@@ -203,6 +211,14 @@ interface StoreContextValue {
   updateEmailTemplate: (id: string, subject: string, body: string, enabled: boolean) => void;
   updateSettings: (partial: Partial<WebsiteSettings>) => void;
   appendAuditLog: (action: string, target: string, details: string) => void;
+
+  // Mock Tests
+  saveMockTestAttempt: (attempt: MockTestAttempt) => void;
+  addMockTest: (test: MockTest) => void;
+  toggleMockTestPublished: (testId: string) => void;
+  deleteMockTest: (testId: string) => void;
+  addMockTestQuestion: (testId: string, question: MockTestQuestion) => void;
+  deleteMockTestQuestion: (testId: string, questionId: string) => void;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -246,6 +262,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [automations, setAutomations] = useState<AutomationJob[]>(INITIAL_AUTOMATIONS);
   const [reviewQueue, setReviewQueue] = useState<ReviewQueueItem[]>(INITIAL_REVIEW_QUEUE);
   const [blogArticles] = useState<BlogArticle[]>(INITIAL_BLOG_ARTICLES);
+  const [mockTests, setMockTests] = useState<MockTest[]>(() => {
+    const stored = readStorage<MockTest[] | null>(STORAGE_KEYS.mockTests, null);
+    if (Array.isArray(stored) && stored.length > 0) return stored;
+    return INITIAL_MOCK_TESTS;
+  });
+  const [mockTestAttempts, setMockTestAttempts] = useState<MockTestAttempt[]>(() =>
+    readStorage<MockTestAttempt[]>(STORAGE_KEYS.mockAttempts, [])
+  );
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([
     {
       id: 'aud-1',
@@ -326,6 +350,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (demoSession) localStorage.setItem(STORAGE_KEYS.demoSession, JSON.stringify(demoSession));
     else localStorage.removeItem(STORAGE_KEYS.demoSession);
   }, [demoSession]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.mockTests, JSON.stringify(mockTests));
+    } catch {
+      // Ignore storage quota errors in restricted preview iframes
+    }
+  }, [mockTests]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.mockAttempts, JSON.stringify(mockTestAttempts));
+    } catch {
+      // Ignore storage quota errors in restricted preview iframes
+    }
+  }, [mockTestAttempts]);
 
   // Defer non-critical Firestore connectivity & integration diagnostics until browser is idle
   useEffect(() => {
@@ -1003,6 +1043,79 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [appendAuditLog, notify]
   );
 
+  const saveMockTestAttempt = useCallback((attempt: MockTestAttempt) => {
+    setMockTestAttempts((prev) => [attempt, ...prev].slice(0, 50));
+  }, []);
+
+  const addMockTest = useCallback(
+    (test: MockTest) => {
+      setMockTests((prev) => [test, ...prev]);
+      appendAuditLog('Mock Test Created', test.title, `${test.examCategory} · ${test.durationMinutes} min`);
+      notify(`Created mock test "${test.title}".`, 'success');
+    },
+    [appendAuditLog, notify]
+  );
+
+  const toggleMockTestPublished = useCallback(
+    (testId: string) => {
+      setMockTests((prev) =>
+        prev.map((t) =>
+          t.id === testId
+            ? { ...t, published: !t.published, updatedAt: new Date().toISOString().slice(0, 10) }
+            : t
+        )
+      );
+      appendAuditLog('Mock Test Visibility Updated', testId, 'Toggled published status');
+    },
+    [appendAuditLog]
+  );
+
+  const deleteMockTest = useCallback(
+    (testId: string) => {
+      setMockTests((prev) => prev.filter((t) => t.id !== testId));
+      appendAuditLog('Mock Test Deleted', testId, 'Removed from mock tests list');
+      notify('Mock test removed.', 'info');
+    },
+    [appendAuditLog, notify]
+  );
+
+  const addMockTestQuestion = useCallback(
+    (testId: string, question: MockTestQuestion) => {
+      setMockTests((prev) =>
+        prev.map((t) =>
+          t.id === testId
+            ? {
+                ...t,
+                questions: [...t.questions, question],
+                updatedAt: new Date().toISOString().slice(0, 10),
+              }
+            : t
+        )
+      );
+      appendAuditLog('Mock Question Added', testId, question.subject);
+      notify('Question added to mock test.', 'success');
+    },
+    [appendAuditLog, notify]
+  );
+
+  const deleteMockTestQuestion = useCallback(
+    (testId: string, questionId: string) => {
+      setMockTests((prev) =>
+        prev.map((t) =>
+          t.id === testId
+            ? {
+                ...t,
+                questions: t.questions.filter((q) => q.id !== questionId),
+                updatedAt: new Date().toISOString().slice(0, 10),
+              }
+            : t
+        )
+      );
+      notify('Question removed.', 'info');
+    },
+    [notify]
+  );
+
   const toggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
   const dismissAnnouncement = useCallback(() => setAnnouncementDismissed(true), []);
 
@@ -1046,6 +1159,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       automations,
       reviewQueue,
       blogArticles,
+      mockTests,
+      mockTestAttempts,
       auditLogs,
       settings,
       integrationStatus,
@@ -1077,6 +1192,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateEmailTemplate,
       updateSettings,
       appendAuditLog,
+      saveMockTestAttempt,
+      addMockTest,
+      toggleMockTestPublished,
+      deleteMockTest,
+      addMockTestQuestion,
+      deleteMockTestQuestion,
     }),
     [
       route,
@@ -1116,6 +1237,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       automations,
       reviewQueue,
       blogArticles,
+      mockTests,
+      mockTestAttempts,
       auditLogs,
       settings,
       integrationStatus,
@@ -1147,6 +1270,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateEmailTemplate,
       updateSettings,
       appendAuditLog,
+      saveMockTestAttempt,
+      addMockTest,
+      toggleMockTestPublished,
+      deleteMockTest,
+      addMockTestQuestion,
+      deleteMockTestQuestion,
     ]
   );
 

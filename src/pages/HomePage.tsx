@@ -8,6 +8,7 @@ import {
   Headphones,
   CheckCircle2,
   Search,
+  Timer,
 } from 'lucide-react';
 import {
   HERO_IMAGE,
@@ -23,7 +24,7 @@ import { ProductCover } from '../components/ProductCover';
 import { AppLink } from '../components/AppLink';
 
 export const HomePage: React.FC = () => {
-  const { products, categories, navigate, addToCart, notify } = useStore();
+  const { products, categories, mockTests, navigate, addToCart, notify } = useStore();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [activeTab, setActiveTab] = useState<'featured' | 'bestsellers' | 'latest'>('featured');
   const [dispatchEmail, setDispatchEmail] = useState('');
@@ -336,6 +337,62 @@ export const HomePage: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        </section>
+      )}
+
+      {/* 4b. Free Online Mock Tests Showcase */}
+      {mockTests.some((t) => t.published) && (
+        <section className="cv-auto mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="rounded-2xl border border-[#E8B73E]/35 bg-gradient-to-br from-[#071426] via-[#0B1D36] to-[#102B50] p-7 sm:p-10 text-[#FFFFFF] shadow-[0_18px_40px_-20px_rgba(7,20,38,0.45)]">
+            <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+              <div className="max-w-2xl space-y-2.5">
+                <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F9D978]">
+                  Timed Practice Arena
+                </p>
+                <h2 className="font-editorial text-2xl font-extrabold tracking-tight sm:text-3xl">
+                  Free Online Mock Tests
+                </h2>
+                <p className="text-sm leading-relaxed text-[#CBD5E1]">
+                  Test your exam readiness with countdown timers, negative marking, instant scorecards, subject-wise accuracy, and detailed answer explanations.
+                </p>
+              </div>
+              <AppLink
+                to={{ page: 'mock-tests' }}
+                className="btn-gold-gradient inline-flex min-h-[44px] items-center justify-center gap-2 self-start rounded-lg px-6 py-2.5 text-sm font-bold whitespace-nowrap shrink-0 lg:self-auto"
+              >
+                <span>Browse All Mock Tests</span>
+                <ArrowRight className="h-4 w-4" />
+              </AppLink>
+            </div>
+            <div className="mt-7 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {mockTests
+                .filter((t) => t.published)
+                .slice(0, 4)
+                .map((test) => (
+                  <AppLink
+                    key={test.id}
+                    to={{ page: 'mock-test', slug: test.slug }}
+                    className="group flex flex-col justify-between rounded-xl border border-white/12 bg-white/5 p-5 transition-colors hover:border-[#F9D978]/70 hover:bg-white/10"
+                  >
+                    <div>
+                      <p className="text-[11px] font-medium text-[#F9D978] tabular-nums">
+                        {test.examCategory} · {test.questions.length} MCQs
+                      </p>
+                      <h3 className="font-editorial mt-2 text-base font-bold leading-snug text-[#FFFFFF] group-hover:text-[#F9D978]">
+                        {test.title}
+                      </h3>
+                    </div>
+                    <div className="mt-4 flex items-center justify-between text-xs text-[#CBD5E1] tabular-nums">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Timer className="h-3.5 w-3.5 text-[#F9D978]" aria-hidden="true" />
+                        <span>{test.durationMinutes} min</span>
+                      </span>
+                      <span className="font-semibold text-[#F9D978]">Start →</span>
+                    </div>
+                  </AppLink>
+                ))}
+            </div>
           </div>
         </section>
       )}

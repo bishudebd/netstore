@@ -1,5 +1,6 @@
 import type { AppRoute } from '../types/store.ts';
 import { SEO_CATEGORIES, SEO_POLICIES, SEO_PRODUCTS } from './seoCatalog.ts';
+import { INITIAL_MOCK_TESTS } from '../data/mockTests.ts';
 
 export type PolicyType = 'privacy' | 'terms' | 'refund' | 'delivery' | 'copyright' | 'cookie' | 'grievance';
 export type DashboardTab = 'overview' | 'orders' | 'downloads' | 'wishlist' | 'profile' | 'support';
@@ -135,6 +136,9 @@ export const LEGACY_PATH_REDIRECTS: Record<string, string> = {
   '/account': '/dashboard',
   '/my-downloads': '/dashboard/downloads',
   '/my-orders': '/dashboard/orders',
+  '/mock-test': '/mock-tests',
+  '/tests': '/mock-tests',
+  '/practice-tests': '/mock-tests',
 };
 
 function safeDecode(segment: string): string {
@@ -192,6 +196,10 @@ export function routeToPath(route: AppRoute): string {
       return '/about';
     case 'blog':
       return route.slug ? `/blog/${encodeURIComponent(route.slug)}` : '/blog';
+    case 'mock-tests':
+      return '/mock-tests';
+    case 'mock-test':
+      return `/mock-test/${encodeURIComponent(route.slug)}`;
     case 'policy':
       return POLICY_PATH_MAP[route.type];
     case 'admin':
@@ -366,6 +374,12 @@ export function parsePathToRoute(pathname: string, search = ''): AppRoute {
     return { page: 'blog', slug: safeDecode(blogMatch[1]).toLowerCase() };
   }
 
+  if (lower === '/mock-tests') return { page: 'mock-tests' };
+  const mockTestMatch = clean.match(/^\/mock-test\/([^/]+)$/i);
+  if (mockTestMatch) {
+    return { page: 'mock-test', slug: safeDecode(mockTestMatch[1]).toLowerCase() };
+  }
+
   const policyType = POLICY_SLUG_TO_TYPE[lower.slice(1)];
   if (policyType) return { page: 'policy', type: policyType };
 
@@ -392,6 +406,9 @@ export function isRoutePublished(
   }
   if (route.page === 'products' && route.categorySlug) {
     return categories.some((c) => c.slug === route.categorySlug && c.status === 'active');
+  }
+  if (route.page === 'mock-test') {
+    return INITIAL_MOCK_TESTS.some((t) => t.slug === route.slug && t.published);
   }
   if (route.page === 'policy') {
     return SEO_POLICIES.some((p) => p.type === route.type);

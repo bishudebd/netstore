@@ -12,6 +12,7 @@ import {
   type SeoProduct,
 } from './seoCatalog.ts';
 import { POLICY_PATH_MAP, routeToPath } from './routes.ts';
+import { INITIAL_MOCK_TESTS } from '../data/mockTests.ts';
 
 export interface RouteSeoMeta {
   title: string;
@@ -378,6 +379,97 @@ export function getRouteSeoMeta(
     };
   }
 
+  if (route.page === 'mock-tests') {
+    const publishedTests = INITIAL_MOCK_TESTS.filter((t) => t.published);
+    const url = `${baseUrl}/mock-tests`;
+    return {
+      title: 'Free Online Mock Tests & Practice Quizzes – NEToday Store',
+      description:
+        'Attempt free timed mock tests for Tripura GK, LDC & UDC, JRBT Group D, Banking, and SSC with instant scoring, negative marking, and detailed explanations.',
+      canonicalUrl: url,
+      robots: 'index, follow',
+      ogType: 'website',
+      ogImage: defaultOgImage,
+      httpStatus: 200,
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'CollectionPage',
+          name: 'Free Online Mock Tests',
+          url,
+          description: 'Timed exam practice tests with instant answer explanations.',
+          mainEntity: {
+            '@type': 'ItemList',
+            numberOfItems: publishedTests.length,
+            itemListElement: publishedTests.map((t, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              name: t.title,
+              url: `${baseUrl}/mock-test/${encodeURIComponent(t.slug)}`,
+            })),
+          },
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: 'Mock Tests', item: url },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (route.page === 'mock-test') {
+    const test = INITIAL_MOCK_TESTS.find((t) => t.slug === route.slug && t.published);
+    if (!test) {
+      return {
+        title: 'Mock Test Not Found (404) – NEToday Digital Store',
+        description: 'The requested online mock test could not be found.',
+        canonicalUrl: null,
+        robots: 'noindex, nofollow',
+        ogType: 'website',
+        ogImage: defaultOgImage,
+        httpStatus: 404,
+        jsonLd: [organizationLd],
+      };
+    }
+    const url = `${baseUrl}/mock-test/${encodeURIComponent(test.slug)}`;
+    return {
+      title: `${test.title} (${test.questions.length} MCQs) – NEToday Store`,
+      description: test.description,
+      canonicalUrl: url,
+      robots: 'index, follow',
+      ogType: 'website',
+      ogImage: defaultOgImage,
+      httpStatus: 200,
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'Quiz',
+          name: test.title,
+          description: test.description,
+          educationalLevel: test.examCategory,
+          inLanguage: test.language,
+          numberOfQuestions: test.questions.length,
+          timeRequired: `PT${test.durationMinutes}M`,
+          isAccessibleForFree: test.isFree,
+          url,
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: 'Mock Tests', item: `${baseUrl}/mock-tests` },
+            { '@type': 'ListItem', position: 3, name: test.title, item: url },
+          ],
+        },
+      ],
+    };
+  }
+
   if (route.page === 'policy') {
     const policy = SEO_POLICIES.find((p) => p.type === route.type);
     if (!policy) {
@@ -619,6 +711,7 @@ export function generateSitemapXml(rawBaseUrl?: string, catalog?: SeoCatalogSour
     { loc: `${baseUrl}/categories`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
     { loc: `${baseUrl}/bundles`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
     { loc: `${baseUrl}/free-resources`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
+    { loc: `${baseUrl}/mock-tests`, lastmod: today, changefreq: 'weekly', priority: '0.9' },
     { loc: `${baseUrl}/bestsellers`, lastmod: today, changefreq: 'weekly', priority: '0.7' },
     { loc: `${baseUrl}/featured`, lastmod: today, changefreq: 'weekly', priority: '0.7' },
     { loc: `${baseUrl}/blog`, lastmod: today, changefreq: 'weekly', priority: '0.7' },
@@ -648,6 +741,12 @@ export function generateSitemapXml(rawBaseUrl?: string, catalog?: SeoCatalogSour
       lastmod: art.publishedAt || today,
       changefreq: 'monthly' as const,
       priority: '0.7',
+    })),
+    ...INITIAL_MOCK_TESTS.filter((t) => t.published).map((t) => ({
+      loc: `${baseUrl}/mock-test/${encodeURIComponent(t.slug)}`,
+      lastmod: t.updatedAt || today,
+      changefreq: 'weekly' as const,
+      priority: '0.8',
     })),
   ];
 

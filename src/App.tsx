@@ -116,6 +116,14 @@ const AdminDashboard = lazyWithRetry(
   () => import('./pages/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
   'admin'
 );
+const MockTestsPage = lazyWithRetry(
+  () => import('./pages/MockTestsPage').then((m) => ({ default: m.MockTestsPage })),
+  'mock-tests'
+);
+const MockTestRunnerPage = lazyWithRetry(
+  () => import('./pages/MockTestsPage').then((m) => ({ default: m.MockTestRunnerPage })),
+  'mock-test-runner'
+);
 
 const AppShell: React.FC = () => {
   const { route } = useStore();
@@ -157,6 +165,10 @@ const AppShell: React.FC = () => {
         return <AboutPage />;
       case 'blog':
         return <BlogPage slug={route.slug} />;
+      case 'mock-tests':
+        return <MockTestsPage />;
+      case 'mock-test':
+        return <MockTestRunnerPage slug={route.slug} />;
       case 'policy':
         return <PolicyPage type={route.type} />;
       case 'admin':

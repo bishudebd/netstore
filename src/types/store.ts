@@ -282,6 +282,54 @@ export interface ReviewQueueItem {
   previewText: string;
 }
 
+export type MockTestDifficulty = 'easy' | 'medium' | 'hard';
+
+export interface MockTestQuestion {
+  id: string;
+  question: string;
+  options: [string, string, string, string];
+  answerIndex: number;
+  explanation: string;
+  subject: string;
+  difficulty: MockTestDifficulty;
+}
+
+export interface MockTest {
+  id: string;
+  slug: string;
+  title: string;
+  examCategory: string;
+  description: string;
+  durationMinutes: number;
+  marksPerQuestion: number;
+  negativeMarks: number;
+  difficulty: MockTestDifficulty;
+  language: string;
+  isFree: boolean;
+  published: boolean;
+  questions: MockTestQuestion[];
+  updatedAt: string;
+}
+
+export interface MockTestAttempt {
+  id: string;
+  testId: string;
+  testSlug: string;
+  testTitle: string;
+  examCategory: string;
+  mode: 'exam' | 'practice';
+  answers: Record<string, number>;
+  markedForReview: string[];
+  score: number;
+  maxScore: number;
+  correctCount: number;
+  wrongCount: number;
+  skippedCount: number;
+  accuracyPercent: number;
+  timeSpentSeconds: number;
+  submittedAt: string;
+}
+
 export type AppRoute =
   | { page: 'home' }
   | { page: 'products'; categorySlug?: string; filter?: 'featured' | 'bestsellers' | 'bundles' | 'free' | 'latest' }
@@ -300,6 +348,8 @@ export type AppRoute =
   | { page: 'contact' }
   | { page: 'about' }
   | { page: 'blog'; slug?: string }
+  | { page: 'mock-tests' }
+  | { page: 'mock-test'; slug: string }
   | { page: 'policy'; type: 'privacy' | 'terms' | 'refund' | 'delivery' | 'copyright' | 'cookie' | 'grievance' }
   | { page: 'admin'; section?: string }
   | { page: 'not-found'; path?: string };

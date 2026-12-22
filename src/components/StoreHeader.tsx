@@ -69,7 +69,8 @@ export const StoreHeader: React.FC = () => {
     { label: 'Home', active: route.page === 'home', to: { page: 'home' } },
     { label: 'Study Bundles', active: route.page === 'products' && route.filter === 'bundles', to: { page: 'products', filter: 'bundles' } },
     { label: 'Exams', active: route.page === 'categories', to: { page: 'categories' } },
-    { label: 'Free Resources', active: route.page === 'products' && route.filter === 'free', to: { page: 'products', filter: 'free' } },
+    { label: 'Mock Tests', active: route.page === 'mock-tests' || route.page === 'mock-test', to: { page: 'mock-tests' } },
+    { label: 'Free', active: route.page === 'products' && route.filter === 'free', to: { page: 'products', filter: 'free' } },
     { label: 'About', active: route.page === 'about', to: { page: 'about' } },
     { label: 'Contact', active: route.page === 'contact', to: { page: 'contact' } },
   ];
@@ -112,7 +113,7 @@ export const StoreHeader: React.FC = () => {
           </AppLink>
 
           {/* Zone 2: Single-line navigation links */}
-          <nav className="hidden lg:flex items-center gap-5 text-[13px] font-medium" aria-label="Primary navigation">
+          <nav className="hidden lg:flex items-center gap-4 text-[13px] font-medium" aria-label="Primary navigation">
             {navItems.map((item) => (
               <AppLink
                 key={item.label}
