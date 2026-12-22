@@ -37,10 +37,24 @@ import {
 } from './src/shared/siteBuilder.ts';
 import {
   appendLoginHistory,
+  appendPublishHistory,
   appendSecurityLog,
+  computeMediaUsageRefs,
   loadCmsState,
+  PUBLIC_MEDIA_DIR,
   saveCmsState,
 } from './src/server/cmsStore.ts';
+import {
+  detectSafeImageMime,
+  extForMime,
+  MAX_MEDIA_UPLOAD_BYTES,
+  sanitizeSlug,
+  validateCmsMenusInput,
+  validateCmsPageInput,
+  type CmsMediaItem,
+  type CmsPageRecord,
+} from './src/shared/cmsBuilder.ts';
+import { DEFAULT_SITE_CONFIG } from './src/shared/siteBuilder.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const NODE_ENV = process.env.NODE_ENV || 'development';
@@ -583,12 +597,63 @@ async function startServer() {
   // ---------------------------------------------------------------------------
   app.get('/api/site/config', (_req: Request, res: Response) => {
     const state = loadCmsState();
-    res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=300');
+    res.setHeader('ETag', `"netdigital-rev-${state.published.revision}"`);
+    res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=30, stale-while-revalidate=120');
     return res.json({
       ok: true,
       config: state.published,
       campaigns: state.campaigns.filter((c) => c.enabled),
+      menus: state.menus,
     });
+  });
+
+  app.get('/api/site/menus', (_req: Request, res: Response) => {
+    const state = loadCmsState();
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=120');
+    return res.json({ ok: true, menus: state.menus });
+  });
+
+  app.get('/api/site/pages/:slug', (req: Request, res: Response) => {
+    const state = loadCmsState();
+    const slug = sanitizeSlug(req.params.slug);
+    const nowMs = Date.now();
+    const page = state.pages.find((p) => {
+      if (p.slug !== slug || p.trashedAt) return false;
+      if (p.status === 'published') return true;
+      if (p.status === 'scheduled' && p.scheduledPublishAt) {
+        return Date.parse(p.scheduledPublishAt) <= nowMs;
+      }
+      return false;
+    });
+    if (!page) {
+      return res.status(404).json({ ok: false, error: 'Page not found.' });
+    }
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=120');
+    return res.json({ ok: true, page });
+  });
+
+  // Public website images served strictly from public_media/ (never private paid PDFs)
+  app.get('/api/media/:filename', (req: Request, res: Response) => {
+    const safeName = path.basename(String(req.params.filename || '')).replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!safeName || !/\.(png|jpg|jpeg|webp|gif)$/i.test(safeName)) {
+      return res.status(404).json({ ok: false, error: 'Media not found.' });
+    }
+    const target = path.resolve(PUBLIC_MEDIA_DIR, safeName);
+    if (!target.startsWith(PUBLIC_MEDIA_DIR + path.sep) || !fs.existsSync(target)) {
+      return res.status(404).json({ ok: false, error: 'Media not found.' });
+    }
+    const ext = path.extname(safeName).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+    };
+    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+    return res.sendFile(target);
   });
 
   app.get('/api/admin/site/config', async (req: Request, res: Response) => {
@@ -1010,6 +1075,417 @@ async function startServer() {
     });
     saveCmsState(state);
     return res.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 2 – CMS Workflow, Pages Manager, Navigation Menus & Media Library
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/cms/history', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    return res.json({
+      ok: true,
+      workflow: state.workflow,
+      history: state.publishHistory.slice(0, 50),
+    });
+  });
+
+  app.post('/api/admin/cms/workflow/verify', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const validation = validateSiteConfig(req.body?.config ?? req.body);
+    if (!validation.ok) return res.status(400).json({ ok: false, error: validation.error });
+    const state = loadCmsState();
+    const actor = sanitizeSafeText(req.body?.actorEmail, 120, state.adminProfile.email);
+    const now = new Date().toISOString();
+    state.draft = { ...validation.config, updatedAt: now, updatedBy: actor };
+    state.workflow = {
+      status: 'verified',
+      verifiedAt: now,
+      verifiedBy: actor,
+      version: (state.workflow?.version || 1) + 1,
+    };
+    appendPublishHistory(state, {
+      revision: state.published.revision,
+      action: 'verified',
+      label: 'Draft verified and ready to publish',
+      actorEmail: actor,
+    });
+    appendSecurityLog(state, {
+      actorEmail: actor,
+      actorRole: state.adminProfile.role,
+      eventType: 'cms_draft_verified',
+      success: true,
+      details: 'Website builder draft verified for publication.',
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, draft: state.draft, workflow: state.workflow });
+  });
+
+  app.post('/api/admin/cms/reset', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const actor = sanitizeSafeText(req.body?.actorEmail, 120, state.adminProfile.email);
+    const now = new Date().toISOString();
+    const nextRev = (state.published.revision || 1) + 1;
+    const resetConfig = {
+      ...DEFAULT_SITE_CONFIG,
+      revision: nextRev,
+      updatedAt: now,
+      updatedBy: actor,
+    };
+    state.draft = resetConfig;
+    state.published = resetConfig;
+    state.revisions.unshift({
+      id: `rev-${nextRev}`,
+      revision: nextRev,
+      label: 'Reset to Original NETDigital Design',
+      status: 'published',
+      createdBy: actor,
+      createdAt: now,
+      config: resetConfig,
+    });
+    state.revisions = state.revisions.slice(0, 30);
+    state.workflow = { status: 'published', version: (state.workflow?.version || 1) + 1 };
+    appendPublishHistory(state, {
+      revision: nextRev,
+      action: 'reset',
+      label: 'Reset to Original NETDigital Design',
+      actorEmail: actor,
+    });
+    appendSecurityLog(state, {
+      actorEmail: actor,
+      actorRole: state.adminProfile.role,
+      eventType: 'cms_design_reset',
+      success: true,
+      details: `Restored factory NETDigital theme & sections (rev ${nextRev}).`,
+    });
+    saveCmsState(state);
+    return res.json({
+      ok: true,
+      draft: state.draft,
+      published: state.published,
+      revisions: state.revisions.slice(0, 20),
+    });
+  });
+
+  // Dynamic Pages Manager
+  app.get('/api/admin/cms/pages', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    return res.json({ ok: true, pages: state.pages });
+  });
+
+  app.post('/api/admin/cms/pages', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const validation = validateCmsPageInput(req.body?.page ?? req.body);
+    if (!validation.ok) return res.status(400).json({ ok: false, error: validation.error });
+    const state = loadCmsState();
+    if (state.pages.some((p) => p.slug === validation.page.slug && !p.trashedAt)) {
+      return res.status(409).json({ ok: false, error: `A page with slug "/${validation.page.slug}" already exists.` });
+    }
+    const now = new Date().toISOString();
+    const record: CmsPageRecord = {
+      id: `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      ...validation.page,
+      version: 1,
+      createdBy: state.adminProfile.email,
+      updatedAt: now,
+    };
+    if (record.isHomepage) {
+      state.pages = state.pages.map((p) => ({ ...p, isHomepage: false }));
+    }
+    state.pages.unshift(record);
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: 'cms_page_created',
+      success: true,
+      details: `Created CMS page "/${record.slug}" (${record.status}).`,
+    });
+    saveCmsState(state);
+    return res.status(201).json({ ok: true, page: record, pages: state.pages });
+  });
+
+  app.put('/api/admin/cms/pages/:id', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const idx = state.pages.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ ok: false, error: 'Page not found.' });
+    const existing = state.pages[idx];
+    const expected = req.body?.expectedVersion;
+    if (typeof expected === 'number' && expected !== existing.version) {
+      return res.status(409).json({
+        ok: false,
+        error: 'This page was modified by another session. Reload to avoid overwriting changes.',
+      });
+    }
+    const validation = validateCmsPageInput(req.body?.page ?? req.body, existing.id);
+    if (!validation.ok) return res.status(400).json({ ok: false, error: validation.error });
+    if (state.pages.some((p) => p.id !== existing.id && p.slug === validation.page.slug && !p.trashedAt)) {
+      return res.status(409).json({ ok: false, error: `Slug "/${validation.page.slug}" is already used by another page.` });
+    }
+    const updated: CmsPageRecord = {
+      ...existing,
+      ...validation.page,
+      version: existing.version + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    if (updated.isHomepage) {
+      state.pages = state.pages.map((p) => (p.id === updated.id ? updated : { ...p, isHomepage: false }));
+    } else {
+      state.pages[idx] = updated;
+    }
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: 'cms_page_updated',
+      success: true,
+      details: `Updated CMS page "/${updated.slug}" (v${updated.version}).`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, page: updated, pages: state.pages });
+  });
+
+  app.post('/api/admin/cms/pages/:id/duplicate', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const src = state.pages.find((p) => p.id === req.params.id);
+    if (!src) return res.status(404).json({ ok: false, error: 'Page not found.' });
+    const now = new Date().toISOString();
+    const copySlug = sanitizeSlug(`${src.slug}-copy-${Date.now().toString(36).slice(-4)}`);
+    const copy: CmsPageRecord = {
+      ...src,
+      id: `page-${Date.now().toString(36)}`,
+      slug: copySlug,
+      title: `${src.title} (Copy)`,
+      status: 'draft',
+      isHomepage: false,
+      version: 1,
+      publishedAt: undefined,
+      trashedAt: undefined,
+      updatedAt: now,
+    };
+    state.pages.unshift(copy);
+    saveCmsState(state);
+    return res.status(201).json({ ok: true, page: copy, pages: state.pages });
+  });
+
+  app.post('/api/admin/cms/pages/:id/action', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const idx = state.pages.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ ok: false, error: 'Page not found.' });
+    const action = String(req.body?.action || '');
+    const now = new Date().toISOString();
+    const p = state.pages[idx];
+
+    if (action === 'publish') {
+      p.status = 'published';
+      p.publishedAt = now;
+      p.trashedAt = undefined;
+    } else if (action === 'unpublish') {
+      p.status = 'draft';
+    } else if (action === 'trash') {
+      if (p.isHomepage) return res.status(400).json({ ok: false, error: 'Cannot trash the active homepage.' });
+      p.status = 'trashed';
+      p.trashedAt = now;
+    } else if (action === 'restore') {
+      p.status = 'draft';
+      p.trashedAt = undefined;
+    } else if (action === 'set-homepage') {
+      state.pages = state.pages.map((item) => ({ ...item, isHomepage: item.id === p.id }));
+      state.pages[idx].status = 'published';
+      state.pages[idx].publishedAt = state.pages[idx].publishedAt || now;
+    } else {
+      return res.status(400).json({ ok: false, error: 'Invalid page action.' });
+    }
+    p.version += 1;
+    p.updatedAt = now;
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: `cms_page_${action}`,
+      success: true,
+      details: `Page "/${p.slug}" action: ${action}.`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, pages: state.pages });
+  });
+
+  // Navigation Menu Manager
+  app.get('/api/admin/cms/menus', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    return res.json({ ok: true, menus: state.menus });
+  });
+
+  app.put('/api/admin/cms/menus', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const validation = validateCmsMenusInput(req.body?.menus ?? req.body);
+    if (!validation.ok) return res.status(400).json({ ok: false, error: validation.error });
+    const state = loadCmsState();
+    state.menus = validation.menus;
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: 'cms_menus_updated',
+      success: true,
+      details: `Updated navigation menus (${state.menus.header.length} header, ${state.menus.footer.length} footer, ${state.menus.mobile.length} mobile).`,
+    });
+    saveCmsState(state);
+    return res.json({ ok: true, menus: state.menus });
+  });
+
+  // Media Library (strict magic-byte raster image validation, separated from private paid PDFs)
+  app.get('/api/admin/cms/media', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const withUsage = state.media.map((item) => ({
+      ...item,
+      usageRefs: computeMediaUsageRefs(state, item.url),
+    }));
+    return res.json({ ok: true, items: withUsage });
+  });
+
+  app.post('/api/admin/cms/media', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    if (!checkRateLimit(`cms-media:${getClientIp(req)}`, 20, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Upload rate limit reached. Please wait a minute.' });
+    }
+    const rawBase64 = String(req.body?.dataBase64 || '').replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+    if (!rawBase64) return res.status(400).json({ ok: false, error: 'No image data provided.' });
+    const buf = Buffer.from(rawBase64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_MEDIA_UPLOAD_BYTES) {
+      return res.status(400).json({ ok: false, error: 'Image must be between 1 byte and 5 MB.' });
+    }
+    const mime = detectSafeImageMime(new Uint8Array(buf));
+    if (!mime) {
+      return res.status(400).json({ ok: false, error: 'Only valid PNG, JPEG, WebP, or GIF images are allowed.' });
+    }
+    const ext = extForMime(mime);
+    const baseName = path
+      .basename(String(req.body?.fileName || 'asset'))
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .slice(0, 40) || 'image';
+    const fileName = `${baseName}-${Date.now().toString(36)}.${ext}`;
+    if (!fs.existsSync(PUBLIC_MEDIA_DIR)) fs.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
+    const target = path.resolve(PUBLIC_MEDIA_DIR, fileName);
+    if (!target.startsWith(PUBLIC_MEDIA_DIR + path.sep)) {
+      return res.status(400).json({ ok: false, error: 'Invalid filename.' });
+    }
+    fs.writeFileSync(target, buf);
+
+    const state = loadCmsState();
+    const now = new Date().toISOString();
+    const category = ['banner', 'logo', 'product_cover', 'general'].includes(String(req.body?.category))
+      ? (req.body.category as CmsMediaItem['category'])
+      : 'general';
+    const altText = sanitizeSafeText(req.body?.altText, 200, baseName);
+    const url = `/api/media/${fileName}`;
+
+    const replaceId = typeof req.body?.replaceId === 'string' ? req.body.replaceId : '';
+    let savedItem: CmsMediaItem;
+    if (replaceId) {
+      const idx = state.media.findIndex((m) => m.id === replaceId);
+      if (idx >= 0) {
+        const prevUrl = state.media[idx].url;
+        const oldPath = path.resolve(PUBLIC_MEDIA_DIR, path.basename(state.media[idx].storageKey));
+        if (oldPath.startsWith(PUBLIC_MEDIA_DIR + path.sep) && fs.existsSync(oldPath)) {
+          try { fs.unlinkSync(oldPath); } catch { /* ignore */ }
+        }
+        savedItem = {
+          ...state.media[idx],
+          fileName,
+          storageKey: fileName,
+          url,
+          mimeType: mime,
+          sizeBytes: buf.length,
+          altText: altText || state.media[idx].altText,
+          updatedAt: now,
+        };
+        state.media[idx] = savedItem;
+        // Update references smoothly on replace
+        state.draft.sections.forEach((s) => { if (s.imageUrl === prevUrl) s.imageUrl = url; });
+        state.published.sections.forEach((s) => { if (s.imageUrl === prevUrl) s.imageUrl = url; });
+      } else {
+        return res.status(404).json({ ok: false, error: 'Media item to replace not found.' });
+      }
+    } else {
+      savedItem = {
+        id: `med-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        fileName,
+        storageKey: fileName,
+        url,
+        mimeType: mime,
+        sizeBytes: buf.length,
+        altText,
+        category,
+        uploadedBy: state.adminProfile.email,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.media.unshift(savedItem);
+    }
+
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: replaceId ? 'cms_media_replaced' : 'cms_media_uploaded',
+      success: true,
+      details: `${replaceId ? 'Replaced' : 'Uploaded'} public media "${fileName}" (${Math.round(buf.length / 1024)} KB, ${mime}).`,
+    });
+    saveCmsState(state);
+    const withUsage = state.media.map((item) => ({ ...item, usageRefs: computeMediaUsageRefs(state, item.url) }));
+    return res.status(201).json({ ok: true, item: savedItem, items: withUsage });
+  });
+
+  app.patch('/api/admin/cms/media/:id', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const item = state.media.find((m) => m.id === req.params.id);
+    if (!item) return res.status(404).json({ ok: false, error: 'Media item not found.' });
+    if (typeof req.body?.altText === 'string') item.altText = sanitizeSafeText(req.body.altText, 200);
+    if (['banner', 'logo', 'product_cover', 'general'].includes(String(req.body?.category))) {
+      item.category = req.body.category as CmsMediaItem['category'];
+    }
+    item.updatedAt = new Date().toISOString();
+    saveCmsState(state);
+    const withUsage = state.media.map((m) => ({ ...m, usageRefs: computeMediaUsageRefs(state, m.url) }));
+    return res.json({ ok: true, items: withUsage });
+  });
+
+  app.delete('/api/admin/cms/media/:id', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
+    const state = loadCmsState();
+    const idx = state.media.findIndex((m) => m.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ ok: false, error: 'Media item not found.' });
+    const item = state.media[idx];
+    const refs = computeMediaUsageRefs(state, item.url);
+    const force = req.query.force === '1';
+    if (refs.length > 0 && !force) {
+      return res.status(409).json({
+        ok: false,
+        usageRefs: refs,
+        error: `Image is currently used in ${refs.length} place(s). Remove references or confirm force delete.`,
+      });
+    }
+    const target = path.resolve(PUBLIC_MEDIA_DIR, path.basename(item.storageKey));
+    if (target.startsWith(PUBLIC_MEDIA_DIR + path.sep) && fs.existsSync(target)) {
+      try { fs.unlinkSync(target); } catch { /* ignore */ }
+    }
+    state.media.splice(idx, 1);
+    appendSecurityLog(state, {
+      actorEmail: state.adminProfile.email,
+      actorRole: state.adminProfile.role,
+      eventType: 'cms_media_deleted',
+      success: true,
+      details: `Deleted public media "${item.fileName}".`,
+    });
+    saveCmsState(state);
+    const withUsage = state.media.map((m) => ({ ...m, usageRefs: computeMediaUsageRefs(state, m.url) }));
+    return res.json({ ok: true, items: withUsage });
   });
 
   // ---------------------------------------------------------------------------

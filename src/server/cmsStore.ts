@@ -13,6 +13,14 @@ import {
   type SiteRevisionRecord,
   type VerificationRequest,
 } from '../shared/siteBuilder.ts';
+import {
+  DEFAULT_CMS_MENUS,
+  type CmsMediaItem,
+  type CmsMenusConfig,
+  type CmsPageRecord,
+  type CmsPublishHistoryRecord,
+  type CmsWorkflowState,
+} from '../shared/cmsBuilder.ts';
 
 export interface PersistedCmsState {
   published: SiteConfig;
@@ -25,6 +33,11 @@ export interface PersistedCmsState {
   adminProfile: AdminProfileRecord;
   adminSessions: AdminSessionRecord[];
   loginHistory: LoginHistoryEntry[];
+  pages: CmsPageRecord[];
+  menus: CmsMenusConfig;
+  media: CmsMediaItem[];
+  publishHistory: CmsPublishHistoryRecord[];
+  workflow: CmsWorkflowState;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'private_uploads');
@@ -145,6 +158,39 @@ function defaultState(): PersistedCmsState {
     adminProfile: defaultProfile(now),
     adminSessions: defaultSessions(now),
     loginHistory: defaultLoginHistory(now),
+    pages: [
+      {
+        id: 'page-home',
+        slug: 'home',
+        title: 'Storefront Homepage',
+        summary: 'Primary NETDigital landing storefront powered by Website Customizer sections.',
+        status: 'published',
+        isHomepage: true,
+        seoTitle: 'NEToday Digital Store – Study Materials for Tripura & Competitive Exams',
+        metaDescription: 'Exam-focused PDF bundles, MCQs, and free online mock tests for Tripura, JRBT, LDC & UDC.',
+        sections: [],
+        version: 1,
+        createdBy: 'bishudeb@netoday.in',
+        updatedAt: now,
+        publishedAt: now,
+      },
+    ],
+    menus: { ...DEFAULT_CMS_MENUS, updatedAt: now },
+    media: [],
+    publishHistory: [
+      {
+        id: 'pub-init',
+        revision: 1,
+        action: 'published',
+        label: 'Initial NETDigital Storefront',
+        actorEmail: 'bishudeb@netoday.in',
+        createdAt: now,
+      },
+    ],
+    workflow: {
+      status: 'published',
+      version: 1,
+    },
   };
 }
 
@@ -172,6 +218,13 @@ export function loadCmsState(): PersistedCmsState {
           loginHistory: Array.isArray(raw.loginHistory) && raw.loginHistory.length > 0
             ? raw.loginHistory
             : defaultLoginHistory(now),
+          pages: Array.isArray(raw.pages) && raw.pages.length > 0
+            ? raw.pages
+            : defaultState().pages,
+          menus: raw.menus ? { ...DEFAULT_CMS_MENUS, ...raw.menus } : { ...DEFAULT_CMS_MENUS, updatedAt: now },
+          media: Array.isArray(raw.media) ? raw.media : [],
+          publishHistory: Array.isArray(raw.publishHistory) ? raw.publishHistory : [],
+          workflow: raw.workflow ? raw.workflow : { status: 'published', version: raw.published.revision || 1 },
         };
         return cachedState;
       }
@@ -220,3 +273,47 @@ export function appendLoginHistory(
   });
   state.loginHistory = state.loginHistory.slice(0, 100);
 }
+
+export function appendPublishHistory(
+  state: PersistedCmsState,
+  entry: Omit<CmsPublishHistoryRecord, 'id' | 'createdAt'>
+): void {
+  state.publishHistory.unshift({
+    id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+    ...entry,
+  });
+  state.publishHistory = state.publishHistory.slice(0, 100);
+}
+
+/**
+ * Scan active theme, published/draft sections, and custom pages to detect where a media URL is referenced.
+ */
+export function computeMediaUsageRefs(state: PersistedCmsState, url: string): string[] {
+  if (!url) return [];
+  const refs: string[] = [];
+  if (state.draft.appearance.logoUrl === url || state.published.appearance.logoUrl === url) {
+    refs.push('Global Logo');
+  }
+  if (state.draft.appearance.faviconUrl === url || state.published.appearance.faviconUrl === url) {
+    refs.push('Global Favicon');
+  }
+  for (const s of state.draft.sections) {
+    if (s.imageUrl === url) refs.push(`Draft Section: ${s.label}`);
+  }
+  for (const s of state.published.sections) {
+    if (s.imageUrl === url && !refs.includes(`Draft Section: ${s.label}`)) {
+      refs.push(`Live Section: ${s.label}`);
+    }
+  }
+  for (const p of state.pages) {
+    if (p.status === 'trashed') continue;
+    for (const s of p.sections) {
+      if (s.imageUrl === url) refs.push(`Page /${p.slug}: ${s.label}`);
+    }
+  }
+  return refs;
+}
+
+export const PUBLIC_MEDIA_DIR = path.resolve(process.cwd(), 'public_media');
+

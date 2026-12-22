@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   ShoppingBag,
@@ -10,10 +10,15 @@ import {
   LayoutGrid,
   BookMarked,
   ArrowRight,
+  ChevronDown,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatINR } from '../data/catalog';
 import { AppLink } from './AppLink';
+import { parsePathToRoute } from '../shared/routes';
+import { DEFAULT_CMS_MENUS, type CmsMenuItem } from '../shared/cmsBuilder';
+import { isSafeHrefOrUrl } from '../shared/siteBuilder';
+import { fetchPublicCmsMenus } from '../lib/adminApi';
 import type { AppRoute } from '../types/store';
 
 const prefetchCatalog = () => {
@@ -23,6 +28,27 @@ const prefetchCatalog = () => {
 const prefetchCustomer = () => {
   void import('../pages/CustomerDashboard');
 };
+
+function isExternalHref(href: string): boolean {
+  return /^https?:\/\//i.test(href.trim());
+}
+
+function isRouteActiveForHref(route: AppRoute, href: string): boolean {
+  const clean = href.trim();
+  if (!clean.startsWith('/')) return false;
+  const parsed = parsePathToRoute(clean.split('?')[0], clean.includes('?') ? '?' + clean.split('?')[1] : '');
+  if (parsed.page === 'home') return route.page === 'home';
+  if (parsed.page === 'products' && parsed.filter) {
+    return route.page === 'products' && route.filter === parsed.filter;
+  }
+  if (parsed.page === 'mock-tests') {
+    return route.page === 'mock-tests' || route.page === 'mock-test';
+  }
+  if (parsed.page === 'cms-page' && route.page === 'cms-page') {
+    return parsed.slug === route.slug;
+  }
+  return route.page === parsed.page;
+}
 
 export const StoreHeader: React.FC = () => {
   const {
@@ -42,6 +68,24 @@ export const StoreHeader: React.FC = () => {
   } = useStore();
   const [searchOpen, setSearchOpen] = useState(false);
   const [queryText, setQueryText] = useState('');
+  const [headerMenuItems, setHeaderMenuItems] = useState<CmsMenuItem[]>(DEFAULT_CMS_MENUS.header);
+
+  useEffect(() => {
+    let active = true;
+    const loadMenus = () => {
+      void fetchPublicCmsMenus().then((menus) => {
+        if (!active) return;
+        const visible = (menus.header || []).filter((m) => m.visible !== false && isSafeHrefOrUrl(m.href));
+        setHeaderMenuItems(visible.length > 0 ? visible : DEFAULT_CMS_MENUS.header);
+      });
+    };
+    loadMenus();
+    window.addEventListener('netdigital:menus-updated', loadMenus);
+    return () => {
+      active = false;
+      window.removeEventListener('netdigital:menus-updated', loadMenus);
+    };
+  }, [siteConfig.updatedAt]);
 
   const quickSuggestions = useMemo(() => {
     const q = queryText.trim().toLowerCase();
@@ -65,16 +109,6 @@ export const StoreHeader: React.FC = () => {
     setSearchOpen(false);
     navigate({ page: 'search', query: cleaned });
   };
-
-  const navItems: { label: string; active: boolean; to: AppRoute }[] = [
-    { label: 'Home', active: route.page === 'home', to: { page: 'home' } },
-    { label: 'Study Bundles', active: route.page === 'products' && route.filter === 'bundles', to: { page: 'products', filter: 'bundles' } },
-    { label: 'Exams', active: route.page === 'categories', to: { page: 'categories' } },
-    { label: 'Mock Tests', active: route.page === 'mock-tests' || route.page === 'mock-test', to: { page: 'mock-tests' } },
-    { label: 'Free', active: route.page === 'products' && route.filter === 'free', to: { page: 'products', filter: 'free' } },
-    { label: 'About', active: route.page === 'about', to: { page: 'about' } },
-    { label: 'Contact', active: route.page === 'contact', to: { page: 'contact' } },
-  ];
 
   return (
     <>
@@ -122,21 +156,76 @@ export const StoreHeader: React.FC = () => {
             </span>
           </AppLink>
 
-          {/* Zone 2: Single-line navigation links */}
+          {/* Zone 2: Single-line navigation links (synced from CMS Menus with safe default fallback) */}
           <nav className="hidden lg:flex items-center gap-4 text-[13px] font-medium" aria-label="Primary navigation">
-            {navItems.map((item) => (
-              <AppLink
-                key={item.label}
-                to={item.to}
-                className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
-                  item.active
-                    ? 'text-[#F9D978] underline decoration-[#E8B73E] decoration-2 underline-offset-[10px]'
-                    : 'text-[#E2E8F0] hover:text-[#F9D978]'
-                }`}
-              >
-                {item.label}
-              </AppLink>
-            ))}
+            {headerMenuItems.map((item) => {
+              const active = isRouteActiveForHref(route, item.href);
+              const children = (item.children || []).filter((c) => c.visible !== false && isSafeHrefOrUrl(c.href));
+              const linkClass = `whitespace-nowrap shrink-0 py-1 inline-flex items-center gap-1 transition-colors ${
+                active
+                  ? 'text-[#F9D978] underline decoration-[#E8B73E] decoration-2 underline-offset-[10px]'
+                  : 'text-[#E2E8F0] hover:text-[#F9D978]'
+              }`;
+
+              const triggerEl = isExternalHref(item.href) ? (
+                <a
+                  href={item.href}
+                  target={item.openInNewTab ? '_blank' : undefined}
+                  rel={item.openInNewTab ? 'noopener noreferrer' : undefined}
+                  className={linkClass}
+                >
+                  {item.label}
+                  {children.length > 0 && <ChevronDown className="h-3.5 w-3.5 opacity-80" />}
+                </a>
+              ) : (
+                <AppLink
+                  to={parsePathToRoute(item.href.split('?')[0], item.href.includes('?') ? '?' + item.href.split('?')[1] : '')}
+                  target={item.openInNewTab ? '_blank' : undefined}
+                  rel={item.openInNewTab ? 'noopener noreferrer' : undefined}
+                  className={linkClass}
+                >
+                  {item.label}
+                  {children.length > 0 && <ChevronDown className="h-3.5 w-3.5 opacity-80" />}
+                </AppLink>
+              );
+
+              if (children.length === 0) {
+                return <React.Fragment key={item.id}>{triggerEl}</React.Fragment>;
+              }
+
+              return (
+                <div key={item.id} className="group relative py-1">
+                  {triggerEl}
+                  <div className="invisible absolute left-0 top-full z-50 min-w-[190px] pt-2 opacity-0 transition-all group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+                    <div className="rounded-md border border-[#E8B73E]/30 bg-[#071426] p-1.5 shadow-xl">
+                      {children.map((ch) =>
+                        isExternalHref(ch.href) ? (
+                          <a
+                            key={ch.id}
+                            href={ch.href}
+                            target={ch.openInNewTab ? '_blank' : undefined}
+                            rel={ch.openInNewTab ? 'noopener noreferrer' : undefined}
+                            className="block rounded px-3 py-2 text-xs text-[#E2E8F0] hover:bg-[#102B50] hover:text-[#F9D978]"
+                          >
+                            {ch.label}
+                          </a>
+                        ) : (
+                          <AppLink
+                            key={ch.id}
+                            to={parsePathToRoute(ch.href.split('?')[0], ch.href.includes('?') ? '?' + ch.href.split('?')[1] : '')}
+                            target={ch.openInNewTab ? '_blank' : undefined}
+                            rel={ch.openInNewTab ? 'noopener noreferrer' : undefined}
+                            className="block rounded px-3 py-2 text-xs text-[#E2E8F0] hover:bg-[#102B50] hover:text-[#F9D978]"
+                          >
+                            {ch.label}
+                          </AppLink>
+                        )
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </nav>
 
           {/* Zone 3: Action controls (Search, Theme, Account, Gold-Gradient Cart CTA) */}
@@ -242,6 +331,7 @@ export const StoreHeader: React.FC = () => {
       </header>
 
       {/* Mobile Bottom Navigation */}
+      {siteConfig.appearance.mobileNavEnabled !== false && (
       <nav
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-40 grid h-14 grid-cols-5 border-t border-[#E8B73E]/25 bg-[#071426]/98 backdrop-blur-md pb-safe md:hidden"
@@ -278,6 +368,7 @@ export const StoreHeader: React.FC = () => {
           );
         })}
       </nav>
+      )}
     </>
   );
 };

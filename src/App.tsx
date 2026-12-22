@@ -18,6 +18,7 @@ import {
   SearchResultsPage,
 } from './pages/CatalogPages';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { CmsCustomPage } from './components/CmsCustomPage';
 
 // Retry transient dynamic import failures (e.g., proxy blips or dev restarts) before escalating
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -285,10 +286,17 @@ const AppShell: React.FC = () => {
         return <MockTestRunnerPage slug={route.slug} />;
       case 'policy':
         return <PolicyPage type={route.type} />;
+      case 'cms-page':
+        return <CmsCustomPage slug={route.slug} />;
       case 'admin':
         return <AdminDashboard initialSection={route.section} />;
-      case 'not-found':
+      case 'not-found': {
+        const cleanSlug = (route.path || '').replace(/^\/+|\/+$/g, '');
+        if (cleanSlug && /^[a-z0-9-]+$/i.test(cleanSlug)) {
+          return <CmsCustomPage slug={cleanSlug.toLowerCase()} />;
+        }
         return <NotFoundPage path={route.path} />;
+      }
       default:
         return <NotFoundPage />;
     }

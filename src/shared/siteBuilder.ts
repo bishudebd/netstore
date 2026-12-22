@@ -14,7 +14,28 @@ export type SectionType =
   | 'categories_faq'
   | 'promo_banner'
   | 'testimonials'
-  | 'custom_callout';
+  | 'custom_callout'
+  | 'header'
+  | 'nav_menu'
+  | 'image_slider'
+  | 'announcement_bar'
+  | 'text_block'
+  | 'image_block'
+  | 'video_embed'
+  | 'button'
+  | 'product_grid'
+  | 'featured_products'
+  | 'product_categories'
+  | 'mock_test_categories'
+  | 'exam_listings'
+  | 'statistics'
+  | 'faq_accordion'
+  | 'countdown_timer'
+  | 'contact_section'
+  | 'social_links'
+  | 'newsletter'
+  | 'footer'
+  | 'divider_spacer';
 
 export type BgVariant = 'navy' | 'white' | 'ivory' | 'gold';
 
@@ -41,7 +62,29 @@ export interface SiteSection {
   desktopCols: 1 | 2 | 3 | 4;
   mobileCols: 1 | 2;
   imageUrl?: string;
+  altText?: string;
+  videoUrl?: string;
+  targetDate?: string;
+  iconName?: string;
   items?: SiteSectionItem[];
+  style?: {
+    bgColor?: string;
+    textColor?: string;
+    borderColor?: string;
+    fontSize?: 'sm' | 'base' | 'lg' | 'xl' | '2xl';
+    fontWeight?: 'normal' | 'medium' | 'semibold' | 'bold' | 'extrabold';
+    textAlign?: 'left' | 'center' | 'right';
+    paddingY?: 'none' | 'sm' | 'md' | 'lg' | 'xl';
+    paddingX?: 'none' | 'sm' | 'md' | 'lg';
+    marginTop?: 'none' | 'sm' | 'md' | 'lg';
+    marginBottom?: 'none' | 'sm' | 'md' | 'lg';
+    borderRadius?: 'none' | 'sm' | 'md' | 'lg' | 'xl';
+    containerWidth?: 'narrow' | 'standard' | 'wide' | 'full';
+    visibleDesktop?: boolean;
+    visibleTablet?: boolean;
+    visibleMobile?: boolean;
+    heightPx?: number;
+  };
 }
 
 export interface AppearanceTokens {
@@ -55,14 +98,18 @@ export interface AppearanceTokens {
   accentColor: string;
   ivoryColor: string;
   successColor: string;
+  textColor?: string;
+  headingColor?: string;
   typographyPreset: 'editorial' | 'modern' | 'classic';
   fontScale: 'compact' | 'default' | 'comfortable';
   buttonStyle: 'rounded' | 'pill' | 'sharp';
   borderRadius: 'none' | 'subtle' | 'medium' | 'soft';
   cardStyle: 'elevated' | 'bordered' | 'flat';
   sectionSpacing: 'compact' | 'balanced' | 'spacious';
+  containerWidth?: 'standard' | 'wide' | 'full';
   headerLayout: 'standard' | 'centered';
   footerLayout: 'columns' | 'compact';
+  mobileNavEnabled?: boolean;
   defaultTheme: 'light' | 'dark';
 }
 
@@ -472,6 +519,27 @@ const VALID_SECTION_TYPES = new Set<SectionType>([
   'promo_banner',
   'testimonials',
   'custom_callout',
+  'header',
+  'nav_menu',
+  'image_slider',
+  'announcement_bar',
+  'text_block',
+  'image_block',
+  'video_embed',
+  'button',
+  'product_grid',
+  'featured_products',
+  'product_categories',
+  'mock_test_categories',
+  'exam_listings',
+  'statistics',
+  'faq_accordion',
+  'countdown_timer',
+  'contact_section',
+  'social_links',
+  'newsletter',
+  'footer',
+  'divider_spacer',
 ]);
 
 const VALID_BG_VARIANTS = new Set<BgVariant>(['navy', 'white', 'ivory', 'gold']);
@@ -531,6 +599,32 @@ export function validateSiteConfig(input: unknown): { ok: true; config: SiteConf
         }))
       : undefined;
 
+    const rawStyle = (s.style || {}) as NonNullable<SiteSection['style']>;
+    const safeStyle: SiteSection['style'] = s.style
+      ? {
+          bgColor: rawStyle.bgColor && isValidHexColor(rawStyle.bgColor) ? rawStyle.bgColor.toUpperCase() : undefined,
+          textColor: rawStyle.textColor && isValidHexColor(rawStyle.textColor) ? rawStyle.textColor.toUpperCase() : undefined,
+          borderColor: rawStyle.borderColor && isValidHexColor(rawStyle.borderColor) ? rawStyle.borderColor.toUpperCase() : undefined,
+          fontSize: ['sm', 'base', 'lg', 'xl', '2xl'].includes(String(rawStyle.fontSize)) ? rawStyle.fontSize : 'base',
+          fontWeight: ['normal', 'medium', 'semibold', 'bold', 'extrabold'].includes(String(rawStyle.fontWeight)) ? rawStyle.fontWeight : 'normal',
+          textAlign: ['left', 'center', 'right'].includes(String(rawStyle.textAlign)) ? rawStyle.textAlign : 'left',
+          paddingY: ['none', 'sm', 'md', 'lg', 'xl'].includes(String(rawStyle.paddingY)) ? rawStyle.paddingY : 'md',
+          paddingX: ['none', 'sm', 'md', 'lg'].includes(String(rawStyle.paddingX)) ? rawStyle.paddingX : 'md',
+          marginTop: ['none', 'sm', 'md', 'lg'].includes(String(rawStyle.marginTop)) ? rawStyle.marginTop : 'none',
+          marginBottom: ['none', 'sm', 'md', 'lg'].includes(String(rawStyle.marginBottom)) ? rawStyle.marginBottom : 'none',
+          borderRadius: ['none', 'sm', 'md', 'lg', 'xl'].includes(String(rawStyle.borderRadius)) ? rawStyle.borderRadius : 'md',
+          containerWidth: ['narrow', 'standard', 'wide', 'full'].includes(String(rawStyle.containerWidth)) ? rawStyle.containerWidth : 'standard',
+          visibleDesktop: rawStyle.visibleDesktop !== false,
+          visibleTablet: rawStyle.visibleTablet !== false,
+          visibleMobile: rawStyle.visibleMobile !== false,
+          heightPx: typeof rawStyle.heightPx === 'number' ? Math.max(8, Math.min(240, Math.round(rawStyle.heightPx))) : undefined,
+        }
+      : undefined;
+
+    if (s.videoUrl && !isSafeHrefOrUrl(s.videoUrl)) {
+      return { ok: false, error: `Section "${s.label || id}" has an unsafe video URL.` };
+    }
+
     sections.push({
       id,
       type,
@@ -547,7 +641,12 @@ export function validateSiteConfig(input: unknown): { ok: true; config: SiteConf
       desktopCols: [1, 2, 3, 4].includes(Number(s.desktopCols)) ? (Number(s.desktopCols) as 1 | 2 | 3 | 4) : 3,
       mobileCols: [1, 2].includes(Number(s.mobileCols)) ? (Number(s.mobileCols) as 1 | 2) : 1,
       imageUrl: sanitizeSafeText(s.imageUrl, 500, ''),
+      altText: sanitizeSafeText(s.altText, 200, ''),
+      videoUrl: sanitizeSafeText(s.videoUrl, 500, ''),
+      targetDate: s.targetDate ? sanitizeSafeText(s.targetDate, 40) : undefined,
+      iconName: sanitizeSafeText(s.iconName, 40, ''),
       items,
+      style: safeStyle,
     });
   }
 
@@ -588,6 +687,8 @@ export function validateSiteConfig(input: unknown): { ok: true; config: SiteConf
       accentColor: (appInput.accentColor || '#E8B73E').toUpperCase(),
       ivoryColor: (appInput.ivoryColor || '#FAF9F6').toUpperCase(),
       successColor: (appInput.successColor || '#059669').toUpperCase(),
+      textColor: appInput.textColor && isValidHexColor(appInput.textColor) ? appInput.textColor.toUpperCase() : '#101828',
+      headingColor: appInput.headingColor && isValidHexColor(appInput.headingColor) ? appInput.headingColor.toUpperCase() : '#071426',
       typographyPreset: ['editorial', 'modern', 'classic'].includes(String(appInput.typographyPreset))
         ? (appInput.typographyPreset as AppearanceTokens['typographyPreset'])
         : 'editorial',
@@ -606,8 +707,12 @@ export function validateSiteConfig(input: unknown): { ok: true; config: SiteConf
       sectionSpacing: ['compact', 'balanced', 'spacious'].includes(String(appInput.sectionSpacing))
         ? (appInput.sectionSpacing as AppearanceTokens['sectionSpacing'])
         : 'balanced',
+      containerWidth: ['standard', 'wide', 'full'].includes(String(appInput.containerWidth))
+        ? (appInput.containerWidth as AppearanceTokens['containerWidth'])
+        : 'standard',
       headerLayout: appInput.headerLayout === 'centered' ? 'centered' : 'standard',
       footerLayout: appInput.footerLayout === 'compact' ? 'compact' : 'columns',
+      mobileNavEnabled: appInput.mobileNavEnabled !== false,
       defaultTheme: appInput.defaultTheme === 'dark' ? 'dark' : 'light',
     },
     system: {

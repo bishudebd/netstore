@@ -501,3 +501,269 @@ export async function recordAdminLogoutEvent(
     // Non-blocking audit event during logout
   }
 }
+
+// =============================================================================
+// Phase 2 – CMS Pages, Navigation Menus, Media Library & Publish Workflow
+// =============================================================================
+
+import type {
+  CmsMediaItem,
+  CmsMenusConfig,
+  CmsPageRecord,
+  CmsPublishHistoryRecord,
+  CmsWorkflowState,
+} from '../shared/cmsBuilder';
+import { DEFAULT_CMS_MENUS } from '../shared/cmsBuilder';
+
+export async function fetchCmsWorkflowState(firebaseUser: User | null): Promise<{
+  ok: boolean;
+  workflow?: CmsWorkflowState;
+  history: CmsPublishHistoryRecord[];
+  error?: string;
+}> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch('/api/admin/cms/history', { headers });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    workflow?: CmsWorkflowState;
+    history?: CmsPublishHistoryRecord[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    return { ok: false, history: [], error: data.error || 'Could not load publish history.' };
+  }
+  return { ok: true, workflow: data.workflow, history: Array.isArray(data.history) ? data.history : [] };
+}
+
+export async function verifySiteDraft(
+  firebaseUser: User | null,
+  config: SiteConfig,
+  actorEmail?: string
+): Promise<{ ok: boolean; workflow?: CmsWorkflowState; draft?: SiteConfig; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch('/api/admin/cms/workflow/verify', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ config, actorEmail }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    workflow?: CmsWorkflowState;
+    draft?: SiteConfig;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Verification failed.' };
+  return { ok: true, workflow: data.workflow, draft: data.draft };
+}
+
+export async function resetSiteToDefault(
+  firebaseUser: User | null,
+  actorEmail?: string
+): Promise<{ ok: boolean; draft?: SiteConfig; published?: SiteConfig; revisions?: SiteRevisionRecord[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch('/api/admin/cms/reset', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ actorEmail }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    draft?: SiteConfig;
+    published?: SiteConfig;
+    revisions?: SiteRevisionRecord[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Could not reset design.' };
+  return { ok: true, draft: data.draft, published: data.published, revisions: data.revisions };
+}
+
+export async function fetchCmsPages(firebaseUser: User | null): Promise<{
+  ok: boolean;
+  pages: CmsPageRecord[];
+  error?: string;
+}> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch('/api/admin/cms/pages', { headers });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    pages?: CmsPageRecord[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, pages: [], error: data.error || 'Could not load pages.' };
+  return { ok: true, pages: Array.isArray(data.pages) ? data.pages : [] };
+}
+
+export async function saveCmsPage(
+  firebaseUser: User | null,
+  page: Partial<CmsPageRecord>,
+  isNew: boolean
+): Promise<{ ok: boolean; page?: CmsPageRecord; pages?: CmsPageRecord[]; status?: number; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const url = isNew ? '/api/admin/cms/pages' : `/api/admin/cms/pages/${encodeURIComponent(page.id || '')}`;
+  const res = await fetch(url, {
+    method: isNew ? 'POST' : 'PUT',
+    headers,
+    body: JSON.stringify({ page, expectedVersion: page.version }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    page?: CmsPageRecord;
+    pages?: CmsPageRecord[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    return { ok: false, status: res.status, error: data.error || 'Could not save page.' };
+  }
+  return { ok: true, page: data.page, pages: data.pages };
+}
+
+export async function duplicateCmsPage(
+  firebaseUser: User | null,
+  id: string
+): Promise<{ ok: boolean; pages?: CmsPageRecord[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch(`/api/admin/cms/pages/${encodeURIComponent(id)}/duplicate`, { method: 'POST', headers });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pages?: CmsPageRecord[]; error?: string };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Could not duplicate page.' };
+  return { ok: true, pages: data.pages };
+}
+
+export async function setCmsPageAction(
+  firebaseUser: User | null,
+  id: string,
+  action: 'publish' | 'unpublish' | 'trash' | 'restore' | 'set-homepage'
+): Promise<{ ok: boolean; pages?: CmsPageRecord[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch(`/api/admin/cms/pages/${encodeURIComponent(id)}/action`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ action }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pages?: CmsPageRecord[]; error?: string };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Page action failed.' };
+  return { ok: true, pages: data.pages };
+}
+
+export async function fetchCmsMenus(firebaseUser: User | null): Promise<{
+  ok: boolean;
+  menus: CmsMenusConfig;
+  error?: string;
+}> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch('/api/admin/cms/menus', { headers });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; menus?: CmsMenusConfig; error?: string };
+  if (!res.ok || !data.ok) {
+    return { ok: false, menus: DEFAULT_CMS_MENUS, error: data.error || 'Could not load menus.' };
+  }
+  return { ok: true, menus: data.menus || DEFAULT_CMS_MENUS };
+}
+
+export async function saveCmsMenus(
+  firebaseUser: User | null,
+  menus: CmsMenusConfig
+): Promise<{ ok: boolean; menus?: CmsMenusConfig; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch('/api/admin/cms/menus', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ menus }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; menus?: CmsMenusConfig; error?: string };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Could not save navigation menus.' };
+  return { ok: true, menus: data.menus };
+}
+
+export async function fetchCmsMedia(firebaseUser: User | null): Promise<{
+  ok: boolean;
+  items: CmsMediaItem[];
+  error?: string;
+}> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch('/api/admin/cms/media', { headers });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; items?: CmsMediaItem[]; error?: string };
+  if (!res.ok || !data.ok) return { ok: false, items: [], error: data.error || 'Could not load media library.' };
+  return { ok: true, items: Array.isArray(data.items) ? data.items : [] };
+}
+
+export async function uploadCmsMedia(
+  firebaseUser: User | null,
+  payload: { fileName: string; dataBase64: string; altText: string; category: CmsMediaItem['category']; replaceId?: string }
+): Promise<{ ok: boolean; item?: CmsMediaItem; items?: CmsMediaItem[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch('/api/admin/cms/media', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    item?: CmsMediaItem;
+    items?: CmsMediaItem[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Media upload failed.' };
+  return { ok: true, item: data.item, items: data.items };
+}
+
+export async function updateCmsMediaMeta(
+  firebaseUser: User | null,
+  id: string,
+  patch: { altText?: string; category?: CmsMediaItem['category'] }
+): Promise<{ ok: boolean; items?: CmsMediaItem[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser, { 'Content-Type': 'application/json' });
+  const res = await fetch(`/api/admin/cms/media/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(patch),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; items?: CmsMediaItem[]; error?: string };
+  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Could not update media.' };
+  return { ok: true, items: data.items };
+}
+
+export async function deleteCmsMedia(
+  firebaseUser: User | null,
+  id: string,
+  force = false
+): Promise<{ ok: boolean; items?: CmsMediaItem[]; usageRefs?: string[]; error?: string }> {
+  const headers = await buildAdminHeaders(firebaseUser);
+  const res = await fetch(`/api/admin/cms/media/${encodeURIComponent(id)}${force ? '?force=1' : ''}`, {
+    method: 'DELETE',
+    headers,
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    items?: CmsMediaItem[];
+    usageRefs?: string[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    return { ok: false, usageRefs: data.usageRefs, error: data.error || 'Could not delete media.' };
+  }
+  return { ok: true, items: data.items };
+}
+
+export async function fetchPublicCmsMenus(): Promise<CmsMenusConfig> {
+  try {
+    const res = await fetch('/api/site/menus');
+    if (res.ok) {
+      const data = (await res.json()) as { ok?: boolean; menus?: CmsMenusConfig };
+      if (data.ok && data.menus) return data.menus;
+    }
+  } catch {
+    // Graceful fallback to defaults
+  }
+  return DEFAULT_CMS_MENUS;
+}
+
+export async function fetchPublicCmsPage(slug: string): Promise<CmsPageRecord | null> {
+  try {
+    const res = await fetch(`/api/site/pages/${encodeURIComponent(slug)}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; page?: CmsPageRecord };
+    return data.ok && data.page ? data.page : null;
+  } catch {
+    return null;
+  }
+}
+

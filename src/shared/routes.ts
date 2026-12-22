@@ -202,6 +202,8 @@ export function routeToPath(route: AppRoute): string {
       return `/mock-test/${encodeURIComponent(route.slug)}`;
     case 'policy':
       return POLICY_PATH_MAP[route.type];
+    case 'cms-page':
+      return `/${encodeURIComponent(route.slug)}`;
     case 'admin':
       return route.section && route.section !== 'overview'
         ? `/admin/${encodeURIComponent(route.section)}`
@@ -387,6 +389,11 @@ export function parsePathToRoute(pathname: string, search = ''): AppRoute {
   const adminMatch = clean.match(/^\/admin\/([^/]+)$/i);
   if (adminMatch) {
     return { page: 'admin', section: safeDecode(adminMatch[1]).toLowerCase() };
+  }
+
+  const cmsPrefixed = clean.match(/^\/p\/([^/]+)$/i);
+  if (cmsPrefixed) {
+    return { page: 'cms-page', slug: safeDecode(cmsPrefixed[1]).toLowerCase() };
   }
 
   return { page: 'not-found', path: clean };

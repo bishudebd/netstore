@@ -58,6 +58,9 @@ import { AdminVerificationPanel } from '../components/AdminVerificationPanel';
 import { AdminProfilePanel } from '../components/AdminProfilePanel';
 import { AdminQuestionBankPanel } from '../components/AdminQuestionBankPanel';
 import { AdminPaymentsPanel } from '../components/AdminPaymentsPanel';
+import { AdminPagesManager } from '../components/AdminPagesManager';
+import { AdminMenusManager } from '../components/AdminMenusManager';
+import { AdminMediaLibrary } from '../components/AdminMediaLibrary';
 import { AdminPhase2Placeholder } from '../components/AdminPhase2Placeholder';
 import { fetchSecurityLogs, fetchVerifications } from '../lib/adminApi';
 import type { SecurityEventLog } from '../shared/siteBuilder';
@@ -396,9 +399,9 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'website-builder', label: 'Website Customizer', icon: LayoutTemplate },
     { id: 'appearance', label: 'Appearance', icon: Palette },
-    { id: 'pages', label: 'Pages', icon: FileText, phase2: true },
-    { id: 'menus', label: 'Navigation Menus', icon: ListTree, phase2: true },
-    { id: 'media', label: 'Media Library', icon: ImageIcon, phase2: true },
+    { id: 'pages', label: 'Pages', icon: FileText },
+    { id: 'menus', label: 'Navigation Menus', icon: ListTree },
+    { id: 'media', label: 'Media Library', icon: ImageIcon },
     { id: 'products', label: 'Products', icon: Package },
     { id: 'categories', label: 'Categories', icon: FolderTree },
     { id: 'mock-tests', label: 'Mock Tests', icon: FileCheck2 },
@@ -1870,49 +1873,10 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {section === 'payments' && <AdminPaymentsPanel />}
           {section === 'profile' && <AdminProfilePanel />}
 
-          {/* HONEST PHASE 2 PLACEHOLDER MODULES */}
-          {section === 'pages' && (
-            <AdminPhase2Placeholder
-              moduleName="Pages Manager"
-              description="Full CMS page creation, custom slugs, section composition, drafts, and version rollback for standalone storefront pages."
-              plannedFeatures={[
-                'Create, duplicate, publish, and unpublish custom landing pages',
-                'Attach Website Builder sections directly to any page URL',
-                'Revision history & one-click rollback',
-                'Integrated SEO meta title, description, and canonical tags',
-              ]}
-              tableReady="The additive public.cms_pages table has been created in supabase/migrations/0007_phase1_foundation.sql with RLS enabled."
-              relatedAction={{ label: 'Open Website Customizer', onClick: () => selectSection('website-builder') }}
-            />
-          )}
-          {section === 'menus' && (
-            <AdminPhase2Placeholder
-              moduleName="Navigation Menus"
-              description="Drag-and-drop management for header links, footer columns, mega menus, and mobile bottom navigation bars."
-              plannedFeatures={[
-                'Separate header, footer, and mobile bottom menu locations',
-                'Nested dropdown support with safe internal/HTTPS URL validation',
-                'Per-item visibility toggles and role-aware links',
-                'Instant sync to live storefront header & footer',
-              ]}
-              tableReady="The additive public.navigation_menus table is ready in supabase/migrations/0007_phase1_foundation.sql."
-              relatedAction={{ label: 'Open Website Customizer', onClick: () => selectSection('website-builder') }}
-            />
-          )}
-          {section === 'media' && (
-            <AdminPhase2Placeholder
-              moduleName="Media Library"
-              description="Centralized asset manager for product covers, banners, logos, and thumbnails stored in Cloudflare R2 with metadata & alt text."
-              plannedFeatures={[
-                'Upload, browse, search, and tag images & static assets',
-                'Automatic WebP/size guidelines and alt-text enforcement',
-                'Safe reference tracking before deleting assets in use',
-                'Direct picker integration inside Website Customizer & Products',
-              ]}
-              tableReady="Reuses the existing public.media_library table alongside private paid-pdfs R2 storage."
-              relatedAction={{ label: 'Manage PDF Files', onClick: () => selectSection('downloads') }}
-            />
-          )}
+          {/* LIVE PHASE 2 CMS MODULES */}
+          {section === 'pages' && <AdminPagesManager />}
+          {section === 'menus' && <AdminMenusManager />}
+          {section === 'media' && <AdminMediaLibrary />}
           {section === 'notifications' && (
             <AdminPhase2Placeholder
               moduleName="Notifications Centre"

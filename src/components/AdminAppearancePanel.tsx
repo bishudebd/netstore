@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, Rocket, RotateCcw, Save } from 'lucide-react';
+import { Image as ImageIcon, Loader2, Rocket, RotateCcw, Save, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
   DEFAULT_SITE_CONFIG,
@@ -9,6 +9,7 @@ import {
   type SiteConfig,
 } from '../shared/siteBuilder';
 import { fetchAdminSiteConfig, publishSiteConfig, saveSiteDraft } from '../lib/adminApi';
+import { AdminMediaLibrary } from './AdminMediaLibrary';
 
 const COLOR_FIELDS: { key: keyof AppearanceTokens; label: string; hint: string }[] = [
   { key: 'primaryColor', label: 'Primary Navy', hint: 'Headers, primary buttons & dark surfaces' },
@@ -16,6 +17,8 @@ const COLOR_FIELDS: { key: keyof AppearanceTokens; label: string; hint: string }
   { key: 'accentColor', label: 'Luxury Gold Accent', hint: 'Highlights, borders & key CTAs' },
   { key: 'ivoryColor', label: 'Ivory Background', hint: 'Primary reading canvas' },
   { key: 'successColor', label: 'Success Emerald', hint: 'Verified badges & positive indicators' },
+  { key: 'headingColor', label: 'Heading Color', hint: 'Primary editorial heading ink' },
+  { key: 'textColor', label: 'Body Text Color', hint: 'Standard paragraph copy ink' },
 ];
 
 export const AdminAppearancePanel: React.FC = () => {
@@ -23,6 +26,7 @@ export const AdminAppearancePanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [config, setConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const [mediaPickTarget, setMediaPickTarget] = useState<'logoUrl' | 'faviconUrl' | null>(null);
   const actorEmail = session?.email || firebaseUser?.email || 'bishudeb@netoday.in';
 
   useEffect(() => {
@@ -169,30 +173,51 @@ export const AdminAppearancePanel: React.FC = () => {
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium">Logo URL (HTTPS or /path)</label>
-              <input
-                type="text"
-                value={app.logoUrl}
-                onChange={(e) => updateAppearance('logoUrl', e.target.value)}
-                placeholder="/logo.png"
-                className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={app.logoUrl}
+                  onChange={(e) => updateAppearance('logoUrl', e.target.value)}
+                  placeholder="/logo.png"
+                  className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMediaPickTarget('logoUrl')}
+                  title="Pick logo from Media Library"
+                  className="shrink-0 border border-[#0B132B]/20 px-2.5 py-2 text-xs hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
+                >
+                  <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium">Favicon URL</label>
-              <input
-                type="text"
-                value={app.faviconUrl}
-                onChange={(e) => updateAppearance('faviconUrl', e.target.value)}
-                placeholder="/favicon.ico"
-                className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={app.faviconUrl}
+                  onChange={(e) => updateAppearance('faviconUrl', e.target.value)}
+                  placeholder="/favicon.ico"
+                  className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMediaPickTarget('faviconUrl')}
+                  title="Pick favicon from Media Library"
+                  className="shrink-0 border border-[#0B132B]/20 px-2.5 py-2 text-xs hover:border-[#D4AF37] dark:border-white/20 cursor-pointer"
+                >
+                  <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
 
           <h3 className="pt-2 text-sm font-bold">Color Tokens</h3>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {COLOR_FIELDS.map(({ key, label, hint }) => {
-              const value = String(app[key]);
+              const rawValue = app[key];
+              const value = rawValue ? String(rawValue) : key === 'headingColor' ? '#071426' : key === 'textColor' ? '#1E293B' : '';
               const valid = isValidHexColor(value);
               return (
                 <div key={key} className="space-y-1">
@@ -300,6 +325,28 @@ export const AdminAppearancePanel: React.FC = () => {
                   <option value="medium">Medium (12px)</option>
                   <option value="soft">Soft (20px)</option>
                 </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Container Width</label>
+                <select
+                  value={app.containerWidth || 'standard'}
+                  onChange={(e) => updateAppearance('containerWidth', e.target.value as AppearanceTokens['containerWidth'])}
+                  className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
+                >
+                  <option value="standard">Standard (1280px)</option>
+                  <option value="wide">Wide (1440px)</option>
+                  <option value="full">Full Width</option>
+                </select>
+              </div>
+              <div className="flex items-end pb-1">
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={app.mobileNavEnabled !== false}
+                    onChange={(e) => updateAppearance('mobileNavEnabled', e.target.checked)}
+                  />
+                  <span>Show Mobile Bottom Nav</span>
+                </label>
               </div>
             </div>
           </div>
@@ -438,6 +485,35 @@ export const AdminAppearancePanel: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {mediaPickTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#071426]/70 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-[#D4AF37]/40 bg-white shadow-2xl dark:bg-[#0E1833]">
+            <div className="flex items-center justify-between border-b border-[#0B132B]/10 px-5 py-3 dark:border-white/10">
+              <h3 className="text-sm font-bold">
+                Select {mediaPickTarget === 'logoUrl' ? 'Brand Logo' : 'Favicon'} from Media Library
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMediaPickTarget(null)}
+                aria-label="Close media picker"
+                className="p-1 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto p-5">
+              <AdminMediaLibrary
+                onSelect={(item) => {
+                  updateAppearance(mediaPickTarget, item.url);
+                  setMediaPickTarget(null);
+                  notify(`Selected ${item.fileName}. Publish to apply live.`, 'success');
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

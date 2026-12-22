@@ -351,5 +351,6 @@ export type AppRoute =
   | { page: 'mock-tests' }
   | { page: 'mock-test'; slug: string }
   | { page: 'policy'; type: 'privacy' | 'terms' | 'refund' | 'delivery' | 'copyright' | 'cookie' | 'grievance' }
+  | { page: 'cms-page'; slug: string }
   | { page: 'admin'; section?: string }
   | { page: 'not-found'; path?: string };

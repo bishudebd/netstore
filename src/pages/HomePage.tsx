@@ -22,6 +22,7 @@ import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/ProductCard';
 import { ProductCover } from '../components/ProductCover';
 import { AppLink } from '../components/AppLink';
+import { CmsSectionRenderer } from '../components/CmsSectionRenderer';
 import { isSafeHrefOrUrl, type SiteSection } from '../shared/siteBuilder';
 
 export const HomePage: React.FC = () => {
@@ -692,7 +693,7 @@ export const HomePage: React.FC = () => {
             );
           }
 
-          return null;
+          return <CmsSectionRenderer key={section.id} section={section} />;
         })}
     </div>
   );

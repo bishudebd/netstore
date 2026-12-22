@@ -810,6 +810,61 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     });
   }
 
+  // Phase 2: Public CMS Menus & Published Page Lookup (zero draft leakage)
+  if (path === '/api/site/menus' && method === 'GET') {
+    if (!isSupabaseConfigured(env)) {
+      return json({ ok: true, menus: { header: [], footer: [], mobile: [], updatedAt: new Date().toISOString() } });
+    }
+    const rows = await supabaseRest<Array<{ id: string; location: string; label: string; href: string; sort_order: number; enabled: boolean; open_in_new_tab: boolean; children?: unknown[] }>>(
+      env,
+      'navigation_menus?enabled=eq.true&order=sort_order.asc'
+    );
+    const list = rows.ok && rows.data ? rows.data : [];
+    const grouped = {
+      header: list.filter((i) => i.location === 'header').map((i) => ({ id: i.id, label: i.label, href: i.href, visible: i.enabled, openInNewTab: i.open_in_new_tab, children: i.children || undefined })),
+      footer: list.filter((i) => i.location === 'footer').map((i) => ({ id: i.id, label: i.label, href: i.href, visible: i.enabled, openInNewTab: i.open_in_new_tab, children: i.children || undefined })),
+      mobile: list.filter((i) => i.location === 'mobile').map((i) => ({ id: i.id, label: i.label, href: i.href, visible: i.enabled, openInNewTab: i.open_in_new_tab, children: i.children || undefined })),
+      updatedAt: new Date().toISOString(),
+    };
+    return json({ ok: true, menus: grouped }, 200, { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120' });
+  }
+
+  const pubPageMatch = path.match(/^\/api\/site\/pages\/([^/]+)$/);
+  if (pubPageMatch && method === 'GET') {
+    if (!isSupabaseConfigured(env)) return json({ ok: false, error: 'Page not found.' }, 404);
+    const slug = decodeURIComponent(pubPageMatch[1]).toLowerCase().replace(/[^a-z0-9-]/g, '');
+    const res = await supabaseRest<unknown[]>(
+      env,
+      `cms_pages?slug=eq.${encodeURIComponent(slug)}&status=eq.published&trashed_at=is.null&limit=1`
+    );
+    if (!res.ok || !res.data || res.data.length === 0) return json({ ok: false, error: 'Page not found.' }, 404);
+    return json({ ok: true, page: res.data[0] }, 200, { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120' });
+  }
+
+  if (path === '/api/admin/cms/pages' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, pages: [] });
+    const res = await supabaseRest<unknown[]>(env, 'cms_pages?order=updated_at.desc');
+    return json({ ok: true, pages: res.ok && res.data ? res.data : [] });
+  }
+
+  if (path === '/api/admin/cms/history' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, workflow: { status: 'published', version: 1 }, history: [] });
+    const res = await supabaseRest<unknown[]>(env, 'cms_publish_history?order=created_at.desc&limit=50');
+    return json({ ok: true, workflow: { status: 'published', version: 1 }, history: res.ok && res.data ? res.data : [] });
+  }
+
+  if (path === '/api/admin/cms/media' && method === 'GET') {
+    const user = await verifySupabaseUser(request, env);
+    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
+    if (!isSupabaseConfigured(env)) return json({ ok: true, items: [] });
+    const res = await supabaseRest<unknown[]>(env, 'media_library?is_public=eq.true&order=created_at.desc&limit=100');
+    return json({ ok: true, items: res.ok && res.data ? res.data : [] });
+  }
+
   // Secure Direct Upload URL for Admins (large PDFs bypass Worker memory limits)
   if (path === '/api/storage/upload-url' && method === 'POST') {
     const user = await verifySupabaseUser(request, env);
