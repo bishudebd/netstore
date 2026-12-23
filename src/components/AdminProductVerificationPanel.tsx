@@ -30,7 +30,7 @@ const CHECKLIST_LABELS: { key: keyof ProductVerificationChecklist; label: string
 ];
 
 export const AdminProductVerificationPanel: React.FC = () => {
-  const { firebaseUser, notify } = useStore();
+  const { firebaseUser, notify, refreshSiteConfig } = useStore();
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<EnrichedVerificationItem[]>([]);
   const [filter, setFilter] = useState<'all' | VerificationWorkflowStatus>('pending_review');
@@ -51,6 +51,8 @@ export const AdminProductVerificationPanel: React.FC = () => {
       }
       setNotes(nextNotes);
       setChecklists(nextChecks);
+    } else {
+      notify(res.error || "Could not load product verification.", "error");
     }
     setLoading(false);
   };
@@ -88,7 +90,7 @@ export const AdminProductVerificationPanel: React.FC = () => {
       return;
     }
     notify(`"${item.productTitle}" marked ${status.replace('_', ' ')}.`, 'success');
-    await load();
+    await Promise.all([load(), refreshSiteConfig()]);
   };
 
   const previewPdf = async (productId: string) => {

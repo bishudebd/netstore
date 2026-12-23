@@ -97,7 +97,7 @@ function makeEmptyProduct(defaultCatId = 'cat-tripura-gk'): Partial<ExtendedProd
 }
 
 export const AdminProductsManager: React.FC = () => {
-  const { firebaseUser, notify } = useStore();
+  const { firebaseUser, notify, refreshSiteConfig } = useStore();
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState<ExtendedProductRecord[]>([]);
   const [categories, setCategories] = useState<ExtendedCategoryRecord[]>([]);
@@ -139,6 +139,8 @@ export const AdminProductsManager: React.FC = () => {
     if (pRes.ok) {
       setProducts(pRes.products);
       setRequireVerification(pRes.requireVerificationBeforePublish);
+    } else {
+      notify(pRes.error || "Could not load products.", "error");
     }
     if (cRes.ok) setCategories(cRes.categories);
     if (aRes.ok && aRes.analytics) {
@@ -172,7 +174,8 @@ export const AdminProductsManager: React.FC = () => {
 
   const openCreate = () => {
     setEditing(null);
-    const defaultCat = categories.find((c) => !c.deletedAt)?.id || 'cat-tripura-gk';
+    const defaultCat = categories.find((c) => !c.deletedAt && c.status === 'active')?.id;
+    if (!defaultCat) { notify('Create an active category before adding products.', 'error'); return; }
     setForm(makeEmptyProduct(defaultCat));
     setTagsInput('');
     setTocInput('');
@@ -208,10 +211,10 @@ export const AdminProductsManager: React.FC = () => {
       notify(res.error || 'Could not save product.', 'error');
       return;
     }
-    notify(editing ? 'Product updated.' : 'Product created as draft.', 'success');
+    notify(editing ? 'Product updated as draft. Submit again for verification.' : 'Product created as draft.', 'success');
     setEditing(res.product);
     setForm(res.product);
-    await loadAll();
+    await Promise.all([loadAll(), refreshSiteConfig()]);
   };
 
   const handlePdfUpload = async (file: File | null) => {
@@ -253,7 +256,7 @@ export const AdminProductsManager: React.FC = () => {
     setForm(res.product);
     const vRes = await fetchProductVersions(firebaseUser, editing.id);
     if (vRes.ok) setVersions(vRes.versions);
-    await loadAll();
+    await Promise.all([loadAll(), refreshSiteConfig()]);
   };
 
   const handleRollback = async (ver: ProductVersionRecord) => {
@@ -268,7 +271,7 @@ export const AdminProductsManager: React.FC = () => {
     setForm(res.product);
     const vRes = await fetchProductVersions(firebaseUser, editing.id);
     if (vRes.ok) setVersions(vRes.versions);
-    await loadAll();
+    await Promise.all([loadAll(), refreshSiteConfig()]);
   };
 
   const handleAction = async (
@@ -281,7 +284,7 @@ export const AdminProductsManager: React.FC = () => {
       return;
     }
     notify(`Updated "${prod.title}".`, 'success');
-    await loadAll();
+    await Promise.all([loadAll(), refreshSiteConfig()]);
   };
 
   const handleDuplicate = async (prod: ExtendedProductRecord) => {
@@ -291,7 +294,7 @@ export const AdminProductsManager: React.FC = () => {
       return;
     }
     notify(`Created draft copy of "${prod.title}".`, 'success');
-    await loadAll();
+    await Promise.all([loadAll(), refreshSiteConfig()]);
   };
 
   const handleBulk = async (action: 'publish' | 'unpublish' | 'archive' | 'delete' | 'restore' | 'feature') => {
@@ -303,7 +306,7 @@ export const AdminProductsManager: React.FC = () => {
     }
     notify(`Bulk ${action} completed (${res.updatedCount} product(s)).`, 'success');
     setSelectedIds([]);
-    await loadAll();
+    await Promise.all([loadAll(), refreshSiteConfig()]);
   };
 
   const handlePreviewPdf = async (prodId: string) => {
@@ -697,7 +700,7 @@ export const AdminProductsManager: React.FC = () => {
                       onChange={(e) => setForm((p) => ({ ...p, categoryId: e.target.value }))}
                       className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3 py-2 dark:border-white/20 dark:bg-[#0B132B]"
                     >
-                      {categories.filter((c) => !c.deletedAt).map((c) => (
+                      {categories.filter((c) => !c.deletedAt && c.status === 'active').map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.parentId ? '↳ ' : ''}{c.name}
                         </option>
@@ -1115,7 +1118,7 @@ export const AdminProductsManager: React.FC = () => {
                       <label className="mb-1 block font-medium">Scheduled Publish</label>
                       <input
                         type="datetime-local"
-                        value={form.scheduledPublishAt ? form.scheduledPublishAt.slice(0, 16) : ''}
+                        value={form.scheduledPublishAt ? new Date(Date.parse(form.scheduledPublishAt) - new Date(form.scheduledPublishAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''}
                         onChange={(e) =>
                           setForm((p) => ({
                             ...p,
