@@ -18,7 +18,7 @@ import {
 } from '../src/shared/seo.ts';
 import { INITIAL_MOCK_TESTS } from '../src/data/mockTests.ts';
 import { buildCspPolicy } from '../src/shared/securityHardening.ts';
-import { SEO_CATEGORIES, SEO_PRODUCTS, type SeoCategory, type SeoProduct } from '../src/shared/seoCatalog.ts';
+import { SEO_CATEGORIES, SEO_PRODUCTS, SEO_FAQS, type SeoCategory, type SeoProduct } from '../src/shared/seoCatalog.ts';
 import { renderGoneHtml, renderSsrHtml } from '../src/shared/ssrRenderer.ts';
 import {
   formatFileSize,
@@ -70,6 +70,10 @@ function json(data: unknown, status = 200, extraHeaders?: Record<string, string>
   });
 }
 
+function productionStore(env: Env): boolean {
+  return (env.STORE_MODE || 'demo').toLowerCase() === 'live';
+}
+
 function getDiagnostics(env: Env) {
   const errors: string[] = [];
   const storeMode = (env.STORE_MODE || 'demo').toLowerCase();
@@ -86,13 +90,14 @@ function getDiagnostics(env: Env) {
   }
   if (!env.GEMINI_API_KEY) errors.push('GEMINI_API_KEY secret is not set (AI Studio & Support).');
   if (!env.CRON_SECRET) errors.push('CRON_SECRET secret is not set (protects manual cron triggers).');
-  if (storeMode === 'live' && rzpMode !== 'live') {
-    errors.push('STORE_MODE is "live" while RAZORPAY_MODE is not "live".');
+  if (storeMode === 'live') {
+    errors.push('Storefront is live; checkout is disabled until payment and fulfillment integration is verified.');
   }
 
   return {
     runtime: 'cloudflare-workers',
     storeMode,
+    checkoutEnabled: !productionStore(env),
     razorpayMode: rzpMode,
     supabaseConfigured: isSupabaseConfigured(env),
     supabasePublishableSet: Boolean(env.SUPABASE_PUBLISHABLE_KEY),
@@ -293,9 +298,14 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return json({ ok: true, user });
   }
 
+  // The production storefront must never simulate checkout or use the demo pricing table.
+  if (productionStore(env) && method === 'POST' && path.startsWith('/api/checkout/')) {
+    return json({ ok: false, error: 'Online checkout is temporarily unavailable.' }, 503);
+  }
+
   // Public catalogue reads (selective columns, pagination, optional category/search filter, short public edge cache)
   if (path === '/api/products' && method === 'GET') {
-    const rawLimit = Number.parseInt(url.searchParams.get('limit') || '12', 10);
+    const rawLimit = Number.parseInt(url.searchParams.get('limit') || '50', 10);
     const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 50) : 12;
     const rawOffset = Number.parseInt(url.searchParams.get('offset') || '0', 10);
     const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
@@ -308,17 +318,33 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
 
     if (isSupabaseConfigured(env)) {
       const selectCols =
-        'id,title,slug,category_id,subcategory,short_description,regular_price_paise,discounted_price_paise,cover_image,cover_theme,file_format,file_size,pages,language,author,version,tags,featured,bestseller,is_bundle,is_free,created_at';
-      const filters = ['status=eq.published', `select=${selectCols}`, 'order=created_at.desc', `limit=${limit}`, `offset=${offset}`];
+        'id,title,slug,category_id,subcategory,short_description,full_description,regular_price_paise,discounted_price_paise,cover_image,cover_theme,file_format,file_size,pages,language,author,version,tags,featured,bestseller,is_bundle,is_free,created_at,updated_at,seo_title,meta_description,download_limit,access_duration_days,status,table_of_contents,sample_preview_note';
+      const filters = ['status=eq.published', 'deleted_at=is.null', `select=${selectCols}`, 'order=created_at.desc', `limit=${limit}`, `offset=${offset}`];
       if (category) filters.push(`category_id=eq.${encodeURIComponent(category)}`);
       if (q) filters.push(`title=ilike.*${encodeURIComponent(q)}*`);
 
-      const res = await supabaseRest<unknown[]>(env, `products?${filters.join('&')}`);
+      const res = await supabaseRest<Record<string, unknown>[]>(env, `products?${filters.join('&')}`);
       if (res.ok && res.data) {
         return json(
           {
             ok: true,
-            products: res.data,
+            products: res.data.map((p) => ({
+              id: p.id, title: p.title, slug: p.slug, categoryId: p.category_id,
+              subcategory: p.subcategory ?? undefined, shortDescription: p.short_description || '',
+              fullDescription: p.full_description || '', regularPricePaise: Number(p.regular_price_paise),
+              discountedPricePaise: Number(p.discounted_price_paise), coverImage: p.cover_image || '',
+              coverTheme: p.cover_theme || 'royal', fileFormat: p.file_format || 'PDF',
+              fileSize: p.file_size || '', pages: Number(p.pages || 0), language: p.language || 'English',
+              author: p.author || 'NEToday Editorial Team', version: p.version || '1.0',
+              lastUpdated: String(p.updated_at || p.created_at || '').slice(0, 10),
+              tags: Array.isArray(p.tags) ? p.tags : [], seoTitle: p.seo_title || p.title,
+              metaDescription: p.meta_description || p.short_description || '',
+              downloadLimit: Number(p.download_limit || 5), accessDurationDays: Number(p.access_duration_days || 365),
+              featured: Boolean(p.featured), bestseller: Boolean(p.bestseller), isBundle: Boolean(p.is_bundle),
+              isFree: Boolean(p.is_free), status: 'published',
+              tableOfContents: Array.isArray(p.table_of_contents) ? p.table_of_contents : [],
+              samplePreviewNote: p.sample_preview_note || '',
+            })),
             pagination: { limit, offset, hasMore: res.data.length === limit },
             source: 'supabase',
           },
@@ -326,6 +352,10 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
           cacheHeaders
         );
       }
+    }
+
+    if (productionStore(env)) {
+      return json({ ok: false, products: [], source: 'unavailable', error: 'Catalogue is temporarily unavailable.' }, 503);
     }
 
     let items = SERVER_CATALOG;
@@ -1039,18 +1069,13 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
   }
 
   // Phase 3 – Public & Staff Digital Product, Category, Verification & Streaming R2 Endpoints
-  if (path === '/api/products' && method === 'GET') {
-    if (!isSupabaseConfigured(env)) return json({ ok: true, products: [] });
-    const res = await supabaseRest<unknown[]>(env, 'products?status=eq.published&deleted_at=is.null&order=updated_at.desc');
-    return json({ ok: true, products: res.ok && res.data ? res.data : [] }, 200, {
-      'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
-    });
-  }
-
   if (path === '/api/categories' && method === 'GET') {
     if (!isSupabaseConfigured(env)) return json({ ok: true, categories: [] });
-    const res = await supabaseRest<unknown[]>(env, 'categories?status=eq.active&deleted_at=is.null&order=sort_order.asc');
-    return json({ ok: true, categories: res.ok && res.data ? res.data : [] }, 200, {
+    const res = await supabaseRest<Record<string, unknown>[]>(env, 'categories?status=eq.active&deleted_at=is.null&select=id,name,slug,description,display_order,status,parent_id&order=display_order.asc');
+    if (!res.ok && productionStore(env)) return json({ ok: false, categories: [], error: 'Catalogue is temporarily unavailable.' }, 503);
+    return json({ ok: true, categories: (res.data || []).map((c) => ({
+      id: c.id, name: c.name, slug: c.slug, description: c.description || '', order: Number(c.display_order || 0), status: 'active', parentId: c.parent_id ?? undefined,
+    })) }, 200, {
       'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
     });
   }
@@ -1529,8 +1554,11 @@ const WORKER_STATIC_ASSET_EXT_RE =
   /\.(js|mjs|cjs|css|map|png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|eot|otf|pdf|json|webmanifest|xml|txt|mp4|webm|wasm)$/i;
 
 async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
+  const fallback: SeoCatalogSource = productionStore(env)
+    ? { products: [], categories: [], blogArticles: [], mockTests: [], faqs: SEO_FAQS.filter((f) => !/demo mode/i.test(f.q + ' ' + f.a)) }
+    : { products: SEO_PRODUCTS, categories: SEO_CATEGORIES };
   if (!isSupabaseConfigured(env)) {
-    return { products: SEO_PRODUCTS, categories: SEO_CATEGORIES };
+    return fallback;
   }
 
   try {
@@ -1564,14 +1592,14 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
           table_of_contents?: string[];
           sample_preview_note?: string;
         }[]
-      >(env, 'products?status=eq.published&select=id,title,slug,category_id,short_description,full_description,regular_price_paise,discounted_price_paise,cover_image,file_format,file_size,pages,language,author,version,updated_at,seo_title,meta_description,featured,bestseller,is_bundle,is_free,status,tags,table_of_contents,sample_preview_note&limit=500'),
+      >(env, 'products?status=eq.published&deleted_at=is.null&select=id,title,slug,category_id,short_description,full_description,regular_price_paise,discounted_price_paise,cover_image,file_format,file_size,pages,language,author,version,updated_at,seo_title,meta_description,featured,bestseller,is_bundle,is_free,status,tags,table_of_contents,sample_preview_note&limit=500'),
       supabaseRest<
         { id: string; name: string; slug: string; description?: string; display_order?: number; status: string }[]
-      >(env, 'categories?status=eq.active&select=id,name,slug,description,display_order,status&order=display_order.asc&limit=100'),
+      >(env, 'categories?status=eq.active&deleted_at=is.null&select=id,name,slug,description,display_order,status&order=display_order.asc&limit=100'),
     ]);
 
     const categories: SeoCategory[] =
-      catRes.ok && catRes.data?.length
+      catRes.ok && catRes.data
         ? catRes.data.map((c, idx) => ({
             id: c.id,
             name: c.name,
@@ -1580,12 +1608,12 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
             order: typeof c.display_order === 'number' ? c.display_order : idx + 1,
             status: 'active' as const,
           }))
-        : SEO_CATEGORIES;
+        : (fallback.categories || []);
 
     const catMap = new Map(categories.map((c) => [c.id, c]));
 
     const products: SeoProduct[] =
-      prodRes.ok && prodRes.data?.length
+      prodRes.ok && prodRes.data
         ? prodRes.data.map((p) => {
             const cat = catMap.get(p.category_id);
             return {
@@ -1619,11 +1647,11 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
               samplePreviewNote: p.sample_preview_note || 'Instant private PDF download after checkout.',
             };
           })
-        : SEO_PRODUCTS;
+        : (fallback.products || []);
 
-    return { products, categories };
+    return { ...fallback, products, categories };
   } catch {
-    return { products: SEO_PRODUCTS, categories: SEO_CATEGORIES };
+    return fallback;
   }
 }
 
@@ -1674,7 +1702,7 @@ export default {
       const xml = generateSubSitemapXml(base, kind, {
         products: (catalog?.products ?? SEO_PRODUCTS).filter((p) => p.status === 'published').map((p) => ({ slug: p.slug, lastmod: p.lastUpdated })),
         categories: (catalog?.categories ?? SEO_CATEGORIES).filter((c) => c.status === 'active').map((c) => ({ slug: c.slug })),
-        exams: INITIAL_MOCK_TESTS.filter((t) => t.published).map((t) => ({ slug: t.slug, lastmod: t.updatedAt })),
+        exams: (productionStore(env) ? [] : INITIAL_MOCK_TESTS).filter((t) => t.published).map((t) => ({ slug: t.slug, lastmod: t.updatedAt })),
         posts: (catalog?.blogArticles ?? []).map((a) => ({ slug: a.slug, lastmod: a.publishedAt })),
       });
       return new Response(xml, {
