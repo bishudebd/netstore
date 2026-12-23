@@ -46,7 +46,7 @@ import {
   ArrowRight,
   Activity,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { AppLink } from '../components/AppLink';
 import { AdminSeoManager } from '../components/AdminSeoManager';
 import { AdminMockTestsPanel } from '../components/AdminMockTestsPanel';
@@ -380,13 +380,13 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
             >
               Sign in with Google
             </button>
-            <button
+            {!IS_PRODUCTION_STORE && <button
               type="button"
               onClick={enterDemoAdminSession}
               className="min-h-[44px] w-full border border-[#0B132B]/25 px-5 py-2.5 text-sm font-semibold text-[#0B132B] hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
             >
               Launch Demo Admin Preview
-            </button>
+            </button>}
             <AppLink
               to={{ page: 'home' }}
               className="pt-2 text-xs font-medium text-[#64748B] hover:text-[#0B132B] dark:hover:text-[#D4AF37]"
@@ -408,7 +408,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
   const totalDownloads = entitlements.reduce((s, e) => s + e.downloadsUsed, 0);
   const publishedProductsCount = products.filter((p) => p.status === 'published').length;
   const activeMockTestsCount = mockTests.filter((t) => t.published).length;
-  const isDemo = (integrationStatus?.storeMode || 'demo') === 'demo';
+  const isDemo = !IS_PRODUCTION_STORE && (integrationStatus?.storeMode || 'demo') === 'demo';
 
   const coreNavItems: { id: AdminSection; label: string; icon: typeof LayoutDashboard; phase2?: boolean; badge?: number }[] = [
     { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
@@ -779,7 +779,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                   </div>
                 }
               >
-                <AdminCharts data={REVENUE_CHART_DATA} isDemo={isDemo} />
+                <AdminCharts data={isDemo ? REVENUE_CHART_DATA : []} isDemo={isDemo} />
               </Suspense>
 
               {/* Recent Transactions & System Health */}

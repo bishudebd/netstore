@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldCheck, ArrowLeft } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { AppLink } from '../components/AppLink';
 
 export const LoginPage: React.FC = () => {
@@ -114,7 +114,7 @@ export const LoginPage: React.FC = () => {
           </AppLink>
         </p>
 
-        <div className="mt-6 border-t border-[#0B132B]/10 pt-5 space-y-2.5 dark:border-white/10">
+        {!IS_PRODUCTION_STORE && <div className="mt-6 border-t border-[#0B132B]/10 pt-5 space-y-2.5 dark:border-white/10">
           <p className="flex items-center gap-1.5 text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
             <ShieldCheck className="h-3.5 w-3.5 text-[#059669] dark:text-emerald-400" />
             <span>Preview Accounts (Demo Mode Only)</span>
@@ -135,7 +135,7 @@ export const LoginPage: React.FC = () => {
               Demo Admin
             </button>
           </div>
-        </div>
+        </div>}
       </div>
     </div>
   );
