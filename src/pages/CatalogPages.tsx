@@ -615,9 +615,9 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
                 </p>
               </div>
               <div className="py-3">
-                <p className="font-semibold text-[#101828] dark:text-[#FFFFFF]">Is this verified sample or live content?</p>
+                <p className="font-semibold text-[#101828] dark:text-[#FFFFFF]">How are study editions verified?</p>
                 <p className="mt-1 text-xs leading-relaxed text-[#667085] dark:text-[#CBD5E1]">
-                  Demo preview listings are clearly marked with version tags ending in <code className="font-mono">-demo</code>. Paid editions undergo editorial verification before public sale.
+                  Paid editions should undergo editorial verification before public sale.
                 </p>
               </div>
               <div className="py-3 last:pb-0">

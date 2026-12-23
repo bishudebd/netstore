@@ -13,12 +13,11 @@ import {
 import {
   HERO_IMAGE,
   HERO_IMAGE_SM,
-  INITIAL_BLOG_ARTICLES,
   INITIAL_FAQS,
   formatINR,
   discountPercent,
 } from '../data/catalog';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/ProductCard';
 import { ProductCover } from '../components/ProductCover';
 import { AppLink } from '../components/AppLink';
@@ -26,7 +25,7 @@ import { CmsSectionRenderer } from '../components/CmsSectionRenderer';
 import { isSafeHrefOrUrl, type SiteSection } from '../shared/siteBuilder';
 
 export const HomePage: React.FC = () => {
-  const { products, categories, mockTests, siteConfig, navigate, addToCart, notify } = useStore();
+  const { products, categories, mockTests, blogArticles, siteConfig, navigate, addToCart, notify } = useStore();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [activeTab, setActiveTab] = useState<'featured' | 'bestsellers' | 'latest'>('featured');
   const [dispatchEmail, setDispatchEmail] = useState('');
@@ -44,7 +43,7 @@ export const HomePage: React.FC = () => {
   const megaBundle = published.find((p) => p.isBundle);
   const freeGuide = published.find((p) => p.isFree);
   const popularCategories = categories.filter((c) => c.status === 'active').slice(0, 8);
-  const latestArticles = INITIAL_BLOG_ARTICLES.slice(0, 3);
+  const latestArticles = blogArticles.slice(0, 3);
 
   const handleDispatch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,6 +51,7 @@ export const HomePage: React.FC = () => {
       notify('Enter your email and confirm consent to receive release notices.', 'error');
       return;
     }
+    if (IS_PRODUCTION_STORE) { notify('Email subscriptions are not available yet.', 'info'); return; }
     notify('Added to the NEToday Study Dispatch (Demo Mode — no emails sent).', 'success');
     setDispatchEmail('');
     setDispatchConsent(false);
@@ -167,7 +167,7 @@ export const HomePage: React.FC = () => {
                         )}
                       </div>
                       <p className="text-xs text-[#CBD5E1]">
-                        By BorokFy Technologies · INR (₹) · Demo preview listings clearly labeled
+                        By BorokFy Technologies · INR (₹){!IS_PRODUCTION_STORE && ' · Demo preview listings clearly labeled'}
                       </p>
                     </div>
 
@@ -241,7 +241,7 @@ export const HomePage: React.FC = () => {
                       {section.title || 'Curated Study Materials'}
                     </h2>
                     <p className="mt-1.5 text-sm text-[#667085] dark:text-[#CBD5E1]">
-                      {section.subtitle || 'Sample demonstration listings previewing the NEToday Store catalogue structure.'}
+                      {IS_PRODUCTION_STORE && (!section.subtitle || /sample demonstration|demo preview/i.test(section.subtitle)) ? 'Explore published study materials and exam resources.' : (section.subtitle || 'Explore published study materials and exam resources.')}
                     </p>
                   </div>
                   <div className="flex items-center gap-1 rounded-lg border border-[#101828]/12 bg-white p-1 self-start sm:self-auto dark:border-white/12 dark:bg-[#102B50]/70">
@@ -278,6 +278,7 @@ export const HomePage: React.FC = () => {
                   ))}
                 </div>
 
+                {displayProducts.length === 0 && <p className="mt-6 rounded-xl border border-[#101828]/10 bg-white p-6 text-sm text-[#667085] dark:bg-[#102B50] dark:text-[#CBD5E1]">New study materials will appear here when published.</p>}
                 <div className="mt-6 sm:mt-8 grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 lg:gap-7">
                   {displayProducts.map((product) => (
                     <ProductCard key={product.id} product={product} />
@@ -444,7 +445,7 @@ export const HomePage: React.FC = () => {
             );
           }
 
-          if (section.type === 'journal') {
+          if (section.type === 'journal' && latestArticles.length > 0) {
             return (
               <section key={section.id} className="cv-auto mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                 <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
@@ -540,7 +541,7 @@ export const HomePage: React.FC = () => {
                         Frequently Asked Questions
                       </h2>
                       <div className="mt-6 divide-y divide-[#101828]/10 border-y border-[#101828]/10 dark:divide-white/10 dark:border-white/10">
-                        {INITIAL_FAQS.map((faq, idx) => {
+                        {INITIAL_FAQS.filter((faq) => !IS_PRODUCTION_STORE || !/demo mode/i.test(faq.q + ' ' + faq.a)).map((faq, idx) => {
                           const isOpen = openFaq === idx;
                           return (
                             <div key={faq.q} className="py-4">
@@ -659,7 +660,7 @@ export const HomePage: React.FC = () => {
             );
           }
 
-          if (section.type === 'testimonials') {
+          if (section.type === 'testimonials' && !IS_PRODUCTION_STORE) {
             return (
               <section key={section.id} className="cv-auto mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                 <div className="mb-6">

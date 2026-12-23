@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppLink } from './AppLink';
 
@@ -14,6 +14,7 @@ export const StoreFooter: React.FC = () => {
       notify('Enter your email and confirm consent for exam updates.', 'error');
       return;
     }
+    if (IS_PRODUCTION_STORE) { notify('Email subscriptions are not available yet.', 'info'); return; }
     notify('Subscribed to NEToday Study Dispatch (Demo Mode — no emails sent).', 'success');
     setEmail('');
     setConsent(false);

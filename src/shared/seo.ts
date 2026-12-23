@@ -30,6 +30,8 @@ export interface SeoCatalogSource {
   products?: SeoProduct[];
   categories?: SeoCategory[];
   blogArticles?: SeoBlogArticle[];
+  mockTests?: typeof INITIAL_MOCK_TESTS;
+  faqs?: typeof SEO_FAQS;
 }
 
 export function normalizeBaseUrl(rawBase?: string): string {
@@ -116,7 +118,7 @@ export function getRouteSeoMeta(
         {
           '@context': 'https://schema.org',
           '@type': 'FAQPage',
-          mainEntity: SEO_FAQS.map((faq) => ({
+          mainEntity: (catalog?.faqs ?? SEO_FAQS).map((faq) => ({
             '@type': 'Question',
             name: faq.q,
             acceptedAnswer: { '@type': 'Answer', text: faq.a },
@@ -380,7 +382,7 @@ export function getRouteSeoMeta(
   }
 
   if (route.page === 'mock-tests') {
-    const publishedTests = INITIAL_MOCK_TESTS.filter((t) => t.published);
+    const publishedTests = (catalog?.mockTests ?? INITIAL_MOCK_TESTS).filter((t) => t.published);
     const url = `${baseUrl}/mock-tests`;
     return {
       title: 'Free Online Mock Tests & Practice Quizzes – NEToday Store',
@@ -422,7 +424,7 @@ export function getRouteSeoMeta(
   }
 
   if (route.page === 'mock-test') {
-    const test = INITIAL_MOCK_TESTS.find((t) => t.slug === route.slug && t.published);
+    const test = (catalog?.mockTests ?? INITIAL_MOCK_TESTS).find((t) => t.slug === route.slug && t.published);
     if (!test) {
       const validSlug = /^[a-z0-9][a-z0-9-]{1,120}$/.test(route.slug);
       if (validSlug) {
@@ -549,7 +551,7 @@ export function getRouteSeoMeta(
         {
           '@context': 'https://schema.org',
           '@type': 'FAQPage',
-          mainEntity: SEO_FAQS.map((faq) => ({
+          mainEntity: (catalog?.faqs ?? SEO_FAQS).map((faq) => ({
             '@type': 'Question',
             name: faq.q,
             acceptedAnswer: { '@type': 'Answer', text: faq.a },

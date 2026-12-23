@@ -116,13 +116,17 @@ export interface AppUserSession {
   state?: string;
 }
 
+// Public shop must never fall back to AI Studio sample data or browser-created admin sessions.
+export const IS_PRODUCTION_STORE = typeof window !== 'undefined' &&
+  ['shop.netoday.in', 'store.netoday.in', 'netstore.bishudeb.workers.dev'].includes(window.location.hostname);
+
 const STORAGE_KEYS = {
   theme: 'netoday_theme',
-  cart: 'netoday_cart',
-  wishlist: 'netoday_wishlist',
+  cart: IS_PRODUCTION_STORE ? 'netoday_live_cart' : 'netoday_cart',
+  wishlist: IS_PRODUCTION_STORE ? 'netoday_live_wishlist' : 'netoday_wishlist',
   demoSession: 'netoday_demo_session',
-  mockTests: 'netoday_mock_tests',
-  mockAttempts: 'netoday_mock_attempts',
+  mockTests: IS_PRODUCTION_STORE ? 'netoday_live_mock_tests' : 'netoday_mock_tests',
+  mockAttempts: IS_PRODUCTION_STORE ? 'netoday_live_mock_attempts' : 'netoday_mock_attempts',
 };
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -254,26 +258,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [demoSession, setDemoSession] = useState<AppUserSession | null>(() =>
-    readStorage<AppUserSession | null>(STORAGE_KEYS.demoSession, null)
+    IS_PRODUCTION_STORE ? null : readStorage<AppUserSession | null>(STORAGE_KEYS.demoSession, null)
   );
   const [resolvedRole, setResolvedRole] = useState<UserRole>('customer');
 
   // Store Data
-  const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
+  const [categories, setCategories] = useState<Category[]>(IS_PRODUCTION_STORE ? [] : INITIAL_CATEGORIES);
+  const [products, setProducts] = useState<Product[]>(IS_PRODUCTION_STORE ? [] : INITIAL_PRODUCTS);
   const [cart, setCart] = useState<CartItem[]>(() => readStorage(STORAGE_KEYS.cart, []));
-  const [wishlist, setWishlist] = useState<string[]>(() => readStorage(STORAGE_KEYS.wishlist, ['prod-tripura-gk-500']));
-  const [orders, setOrders] = useState<Order[]>(INITIAL_DEMO_ORDERS);
-  const [entitlements, setEntitlements] = useState<Entitlement[]>(INITIAL_DEMO_ENTITLEMENTS);
-  const [downloadLogs, setDownloadLogs] = useState<DownloadLog[]>(INITIAL_DOWNLOAD_LOGS);
-  const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
-  const [tickets, setTickets] = useState<SupportTicket[]>(INITIAL_TICKETS);
-  const [emailTemplates, setEmailTemplates] = useState<EmailTemplate[]>(INITIAL_EMAIL_TEMPLATES);
-  const [emailLogs, setEmailLogs] = useState<EmailLog[]>(INITIAL_EMAIL_LOGS);
-  const [automations, setAutomations] = useState<AutomationJob[]>(INITIAL_AUTOMATIONS);
-  const [reviewQueue, setReviewQueue] = useState<ReviewQueueItem[]>(INITIAL_REVIEW_QUEUE);
-  const [blogArticles] = useState<BlogArticle[]>(INITIAL_BLOG_ARTICLES);
+  const [wishlist, setWishlist] = useState<string[]>(() => readStorage(STORAGE_KEYS.wishlist, IS_PRODUCTION_STORE ? [] : ['prod-tripura-gk-500']));
+  const [orders, setOrders] = useState<Order[]>(IS_PRODUCTION_STORE ? [] : INITIAL_DEMO_ORDERS);
+  const [entitlements, setEntitlements] = useState<Entitlement[]>(IS_PRODUCTION_STORE ? [] : INITIAL_DEMO_ENTITLEMENTS);
+  const [downloadLogs, setDownloadLogs] = useState<DownloadLog[]>(IS_PRODUCTION_STORE ? [] : INITIAL_DOWNLOAD_LOGS);
+  const [coupons, setCoupons] = useState<Coupon[]>(IS_PRODUCTION_STORE ? [] : INITIAL_COUPONS);
+  const [tickets, setTickets] = useState<SupportTicket[]>(IS_PRODUCTION_STORE ? [] : INITIAL_TICKETS);
+  const [emailTemplates, setEmailTemplates] = useState<EmailTemplate[]>(IS_PRODUCTION_STORE ? [] : INITIAL_EMAIL_TEMPLATES);
+  const [emailLogs, setEmailLogs] = useState<EmailLog[]>(IS_PRODUCTION_STORE ? [] : INITIAL_EMAIL_LOGS);
+  const [automations, setAutomations] = useState<AutomationJob[]>(IS_PRODUCTION_STORE ? [] : INITIAL_AUTOMATIONS);
+  const [reviewQueue, setReviewQueue] = useState<ReviewQueueItem[]>(IS_PRODUCTION_STORE ? [] : INITIAL_REVIEW_QUEUE);
+  const [blogArticles] = useState<BlogArticle[]>(IS_PRODUCTION_STORE ? [] : INITIAL_BLOG_ARTICLES);
   const [mockTests, setMockTests] = useState<MockTest[]>(() => {
+    if (IS_PRODUCTION_STORE) return [];
     const stored = readStorage<MockTest[] | null>(STORAGE_KEYS.mockTests, null);
     if (Array.isArray(stored) && stored.length > 0) return stored;
     return INITIAL_MOCK_TESTS;
@@ -281,7 +286,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [mockTestAttempts, setMockTestAttempts] = useState<MockTestAttempt[]>(() =>
     readStorage<MockTestAttempt[]>(STORAGE_KEYS.mockAttempts, [])
   );
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(IS_PRODUCTION_STORE ? [] : [
     {
       id: 'aud-1',
       actorEmail: 'bishudeb@netoday.in',
@@ -305,8 +310,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ]);
     setSiteConfig(res.config);
     setActiveCampaigns(res.campaigns);
-    if (liveProducts.length > 0) setProducts(liveProducts);
-    if (liveCategories.length > 0) setCategories(liveCategories);
+    if (IS_PRODUCTION_STORE || liveProducts.length > 0) setProducts(liveProducts);
+    if (IS_PRODUCTION_STORE || liveCategories.length > 0) setCategories(liveCategories);
   }, []);
 
   useEffect(() => {
@@ -489,7 +494,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isDemoSession: false,
       };
     }
-    return demoSession;
+    return IS_PRODUCTION_STORE ? null : demoSession;
   }, [firebaseUser, resolvedRole, demoSession]);
 
   const appendAuditLog = useCallback(
@@ -589,6 +594,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [demoSession, firebaseUser, notify, navigate]);
 
   const enterDemoCustomerSession = useCallback(() => {
+    if (IS_PRODUCTION_STORE) return;
     setDemoSession({
       uid: 'demo-customer-01',
       displayName: 'Ananya Debbarma',
@@ -603,6 +609,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [notify, navigate]);
 
   const enterDemoAdminSession = useCallback(() => {
+    if (IS_PRODUCTION_STORE) return;
     setDemoSession({
       uid: 'demo-super-admin',
       displayName: 'Bishudeb (Demo Preview)',

@@ -79,7 +79,7 @@ export function renderSsrBodyContent(route: AppRoute, catalog?: SeoCatalogSource
     const catLinks = categories
       .map((c) => `<li><a href="/category/${escapeHtml(c.slug)}" style="color:#0B132B;">${escapeHtml(c.name)}</a></li>`)
       .join('');
-    const faqHtml = SEO_FAQS.map(
+    const faqHtml = (catalog?.faqs ?? SEO_FAQS).map(
       (f) => `<div style="padding:0.75rem 0;border-bottom:1px solid rgba(11,19,43,0.1);"><h3>${escapeHtml(f.q)}</h3><p style="color:#64748B;">${escapeHtml(f.a)}</p></div>`
     ).join('');
 
@@ -232,7 +232,7 @@ export function renderSsrBodyContent(route: AppRoute, catalog?: SeoCatalogSource
       </section>`;
     }
   } else if (route.page === 'mock-tests') {
-    const tests = INITIAL_MOCK_TESTS.filter((t) => t.published);
+    const tests = (catalog?.mockTests ?? INITIAL_MOCK_TESTS).filter((t) => t.published);
     const cards = tests
       .map(
         (t) =>
@@ -250,7 +250,7 @@ export function renderSsrBodyContent(route: AppRoute, catalog?: SeoCatalogSource
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem;margin-top:1.5rem;">${cards}</div>
     </section>`;
   } else if (route.page === 'mock-test') {
-    const test = INITIAL_MOCK_TESTS.find((t) => t.slug === route.slug && t.published);
+    const test = (catalog?.mockTests ?? INITIAL_MOCK_TESTS).find((t) => t.slug === route.slug && t.published);
     if (!test) {
       main = `<article style="max-width:56rem;margin:0 auto;padding:2.5rem 1.5rem;">
         <p><a href="/mock-tests">← All Mock Tests</a></p>
@@ -298,7 +298,7 @@ export function renderSsrBodyContent(route: AppRoute, catalog?: SeoCatalogSource
     main = `<section style="max-width:48rem;margin:0 auto;padding:2.5rem 1.5rem;">
       <h1>Help Centre</h1>
       <p>Ask a policy question or submit a support ticket for payments, downloads, or refunds.</p>
-      ${SEO_FAQS.map((f) => `<h2>${escapeHtml(f.q)}</h2><p>${escapeHtml(f.a)}</p>`).join('')}
+      ${(catalog?.faqs ?? SEO_FAQS).map((f) => `<h2>${escapeHtml(f.q)}</h2><p>${escapeHtml(f.a)}</p>`).join('')}
     </section>`;
   } else if (route.page === 'verify-order') {
     main = `<section style="max-width:48rem;margin:0 auto;padding:2.5rem 1.5rem;">

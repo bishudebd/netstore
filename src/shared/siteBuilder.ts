@@ -420,7 +420,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
       enabled: true,
       badgeText: 'Digital Library',
       title: 'Curated Study Materials',
-      subtitle: 'Sample demonstration listings previewing the NEToday Store catalogue structure.',
+      subtitle: 'Explore published study materials and exam resources.',
       bgVariant: 'ivory',
       desktopCols: 3,
       mobileCols: 2,

@@ -8,7 +8,7 @@ import {
   Download,
   Tag,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { formatINR } from '../data/catalog';
 import { ProductCover } from '../components/ProductCover';
 import { AppLink } from '../components/AppLink';
@@ -195,7 +195,7 @@ export const CheckoutPage: React.FC = () => {
   const productIds = cart.map((c) => c.productId);
 
   const loadQuote = async (code?: string) => {
-    if (productIds.length === 0) return;
+    if (IS_PRODUCTION_STORE || productIds.length === 0) return;
     setQuoteLoading(true);
     setQuoteError('');
     try {
@@ -223,6 +223,17 @@ export const CheckoutPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cart.length]);
 
+  // Checkout remains unavailable on the public store until real payment and fulfillment
+  // integration is verified. Preview simulation never runs on the public domain.
+  if (IS_PRODUCTION_STORE) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-16 text-center">
+        <h1 className="font-editorial text-3xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">Checkout is not available yet</h1>
+        <p className="mt-3 text-sm text-[#64748B]">Online payments will be enabled once secure payment processing is ready.</p>
+        <AppLink to={{ page: 'products' }} className="mt-6 inline-block bg-[#0B132B] px-6 py-3 text-sm font-semibold text-white">Browse Catalogue</AppLink>
+      </div>
+    );
+  }
   if (cart.length === 0 && !pendingDemoOrder) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center">
