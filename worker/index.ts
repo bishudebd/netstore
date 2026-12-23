@@ -53,6 +53,7 @@ import {
   verifySupabaseUser,
 } from './supabase.ts';
 import { handleStoreAdmin } from './storeAdmin.ts';
+import { handlePublicProduct } from './storeProducts.ts';
 import type { Env, WorkerExecutionContext, WorkerScheduledController } from './types.ts';
 
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -273,6 +274,8 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
 
   const adminResponse = await handleStoreAdmin(request, env, url, json);
   if (adminResponse) return adminResponse;
+  const publicProductResponse = await handlePublicProduct(request, env, url, json);
+  if (publicProductResponse) return publicProductResponse;
 
   // Health & Diagnostics
   if (path === '/api/health' && method === 'GET') {
@@ -307,16 +310,16 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     const rawOffset = Number.parseInt(url.searchParams.get('offset') || '0', 10);
     const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
     const category = (url.searchParams.get('category') || '').trim().toLowerCase().replace(/[^a-z0-9\-]/g, '');
-    const q = (url.searchParams.get('q') || '').trim().slice(0, 80).replace(/[,()%*\\]/g, ' ');
+    const q = (url.searchParams.get('q') || url.searchParams.get('search') || '').trim().slice(0, 80).replace(/[,()%*\\]/g, ' ');
     const hasAuth = Boolean(request.headers.get('authorization'));
     const cacheHeaders: Record<string, string> = hasAuth
       ? { 'Cache-Control': 'no-store, private' }
-      : { 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' };
+      : { 'Cache-Control': 'no-cache, must-revalidate' };
 
     if (isSupabaseConfigured(env)) {
       const selectCols =
         'id,title,slug,category_id,subcategory,short_description,full_description,regular_price_paise,discounted_price_paise,cover_image,cover_theme,file_format,file_size,pages,language,author,version,tags,featured,bestseller,is_bundle,is_free,created_at,updated_at,seo_title,meta_description,download_limit,access_duration_days,status,table_of_contents,sample_preview_note';
-      const filters = ['status=eq.published', 'deleted_at=is.null', `select=${selectCols}`, 'order=created_at.desc', `limit=${limit}`, `offset=${offset}`];
+      const filters = ['status=eq.published', 'verification_status=eq.published','visibility=eq.public','deleted_at=is.null', `select=${selectCols}`, 'order=created_at.desc', `limit=${limit}`, `offset=${offset}`];
       if (category) filters.push(`category_id=eq.${encodeURIComponent(category)}`);
       if (q) filters.push(`title=ilike.*${encodeURIComponent(q)}*`);
 
@@ -1391,6 +1394,8 @@ async function runScheduledTasks(cronExpr: string, env: Env): Promise<Record<str
 
   // Pending Emails Batch + Scheduled Exam Publications (every 30 mins, idempotent)
   if (cronExpr === '*/30 * * * *' || cronExpr === 'manual') {
+    const publishedProducts = await supabaseRpc<number>(env, 'store_publish_due_products', {});
+    summary.scheduledProductsPublished = publishedProducts.ok ? publishedProducts.data : 0;
     const queued = await supabaseRest<{ id: string; recipient: string; subject: string }[]>(
       env,
       'email_logs?status=eq.queued&retries=lt.3&select=id,recipient,subject&limit=10'
@@ -1571,7 +1576,7 @@ async function loadWorkerSeoCatalog(env: Env): Promise<SeoCatalogSource> {
           table_of_contents?: string[];
           sample_preview_note?: string;
         }[]
-      >(env, 'products?status=eq.published&deleted_at=is.null&select=id,title,slug,category_id,short_description,full_description,regular_price_paise,discounted_price_paise,cover_image,file_format,file_size,pages,language,author,version,updated_at,seo_title,meta_description,featured,bestseller,is_bundle,is_free,status,tags,table_of_contents,sample_preview_note&limit=500'),
+      >(env, 'products?status=eq.published&verification_status=eq.published&visibility=eq.public&deleted_at=is.null&select=id,title,slug,category_id,short_description,full_description,regular_price_paise,discounted_price_paise,cover_image,file_format,file_size,pages,language,author,version,updated_at,seo_title,meta_description,featured,bestseller,is_bundle,is_free,status,tags,table_of_contents,sample_preview_note&limit=500'),
       supabaseRest<
         { id: string; name: string; slug: string; description?: string; display_order?: number; status: string }[]
       >(env, 'categories?status=eq.active&deleted_at=is.null&select=id,name,slug,description,display_order,status&order=display_order.asc&limit=100'),

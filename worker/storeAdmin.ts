@@ -7,6 +7,8 @@ import { ALL_PERMISSIONS, DEFAULT_ROLE_MATRIX, type PermissionKey, type RoleMatr
 import { validateCategoryPayload, wouldCreateCategoryCycle, type ExtendedCategoryRecord } from '../src/shared/productCatalog.ts';
 import { isSupabaseConfigured, supabaseRest, verifySupabaseUser, supabaseRpc } from './supabase.ts';
 import type { Env, AuthenticatedUser } from './types.ts';
+import { handleProductAdmin, productAdminRoute } from './storeProducts.ts';
+import { handleMediaAdmin, mediaAdminRoute } from './storeMedia.ts';
 
 const OWNER_EMAIL = 'bishudeb@netoday.in';
 const STAFF_ROLES = ['admin','product_editor','content_reviewer','marketing_manager','customer_support','finance_manager'];
@@ -104,10 +106,14 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
   const categoryRoute=path==='/api/admin/categories'||path.startsWith('/api/admin/categories/');
   const staffRoute=path==='/api/admin/staff'||path==='/api/admin/rbac/matrix'||path==='/api/admin/security/logs';
   const me=path==='/api/auth/me'&&method==='GET';
-  if (!categoryRoute&&!staffRoute&&!me) return null;
+  const productRoute=productAdminRoute(path);
+  const mediaRoute=mediaAdminRoute(path);
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
+  if (mediaRoute) return handleMediaAdmin(request,env,url,json,actor);
+  if (productRoute) return handleProductAdmin(request,env,url,json,actor);
   if (me) return json({ok:true,user:{id:actor.id,email:actor.email,emailConfirmed:actor.emailConfirmed,role:actor.role,permissions:actor.permissions}});
   if (staffRoute && actor.role!=='super_admin') return json({ok:false,error:'Super Admin access required.'},403);
   if(categoryRoute){
