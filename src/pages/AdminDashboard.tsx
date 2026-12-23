@@ -399,6 +399,21 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     );
   }
 
+  // Other production staff modules remain disabled until their Worker APIs
+  // implement individual permissions. Never expose the full owner console.
+  if (IS_PRODUCTION_STORE && session?.role !== 'super_admin') {
+    return (
+      <div className="mx-auto max-w-7xl px-4 py-8 space-y-5">
+        <div className="flex flex-wrap justify-between items-center gap-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
+          <div><h1 className="font-editorial text-xl font-bold">Staff Console</h1><p className="text-xs text-[#64748B]">{session?.email} · {session?.role.replaceAll('_',' ')}</p></div>
+          <AppLink to={{page:'home'}} className="text-sm font-semibold underline">Return to Storefront</AppLink>
+        </div>
+        <AdminCategoriesManager />
+        <p className="text-xs text-[#64748B]">Only assigned category permissions are currently supported for staff on production. Other modules require separate server integration.</p>
+      </div>
+    );
+  }
+
   const capturedOrders = orders.filter((o) => o.paymentStatus === 'captured');
   const failedOrders = orders.filter((o) => o.paymentStatus === 'failed');
   const refundedOrders = orders.filter((o) => o.paymentStatus === 'refunded');
