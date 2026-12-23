@@ -14,7 +14,7 @@
     "run_worker_first": true
   },
   "vars": {
-    "STORE_MODE": "demo",
+    "STORE_MODE": "live",
     "RAZORPAY_MODE": "test",
     "SITE_URL": "https://shop.netoday.in",
     "APP_URL": "https://shop.netoday.in",
