@@ -7,7 +7,6 @@ import {
   BookOpenCheck,
   Headphones,
   CheckCircle2,
-  Search,
   Timer,
 } from 'lucide-react';
 import {
@@ -30,7 +29,6 @@ export const HomePage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'featured' | 'bestsellers' | 'latest'>('featured');
   const [dispatchEmail, setDispatchEmail] = useState('');
   const [dispatchConsent, setDispatchConsent] = useState(false);
-  const [mobileQuery, setMobileQuery] = useState('');
 
   const published = products.filter((p) => p.status === 'published');
   const displayProducts =
@@ -59,33 +57,6 @@ export const HomePage: React.FC = () => {
 
   return (
     <div className="space-y-14 sm:space-y-20">
-      {/* Compact Mobile Search Bar */}
-      <div className="border-b border-[#101828]/10 bg-white px-3 py-2.5 md:hidden dark:border-white/10 dark:bg-[#071426]">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            navigate({ page: 'search', query: mobileQuery.trim() });
-          }}
-          className="flex min-h-[44px] items-center gap-2 rounded-lg border border-[#101828]/15 bg-[#F7F8FC] px-3 focus-within:border-[#E8B73E] dark:border-white/20 dark:bg-[#102B50]"
-        >
-          <Search className="h-4 w-4 shrink-0 text-[#8A6208] dark:text-[#F9D978]" aria-hidden="true" />
-          <input
-            type="search"
-            value={mobileQuery}
-            onChange={(e) => setMobileQuery(e.target.value)}
-            placeholder="Search Tripura GK, JRBT, LDC, Banking..."
-            aria-label="Search digital study materials"
-            className="w-full min-w-0 bg-transparent text-sm text-[#101828] placeholder:text-[#667085] focus:outline-none dark:text-[#FFFFFF] dark:placeholder:text-slate-300"
-          />
-          <button
-            type="submit"
-            className="btn-gold-gradient shrink-0 rounded-md px-3.5 py-1.5 text-xs font-bold cursor-pointer"
-          >
-            Go
-          </button>
-        </form>
-      </div>
-
       {/* Dynamic Sections Driven by Super Admin Website Builder */}
       {siteConfig.sections
         .filter((s) => s.enabled)
