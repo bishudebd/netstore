@@ -9,7 +9,15 @@
 
 import { SERVER_CATALOG, calculateServerTotals } from '../src/server/pricing.ts';
 import { isPreviewHost, isRouteGone, parsePathToRoute, resolveRedirect } from '../src/shared/routes.ts';
-import { generateRobotsTxt, generateSitemapXml, type SeoCatalogSource } from '../src/shared/seo.ts';
+import {
+  generateRobotsTxt,
+  generateSitemapIndexXml,
+  generateSubSitemapXml,
+  type SeoCatalogSource,
+  type SeoSitemapKind,
+} from '../src/shared/seo.ts';
+import { INITIAL_MOCK_TESTS } from '../src/data/mockTests.ts';
+import { buildCspPolicy } from '../src/shared/securityHardening.ts';
 import { SEO_CATEGORIES, SEO_PRODUCTS, type SeoCategory, type SeoProduct } from '../src/shared/seoCatalog.ts';
 import { renderGoneHtml, renderSsrHtml } from '../src/shared/ssrRenderer.ts';
 import {
@@ -53,6 +61,9 @@ function json(data: unknown, status = 200, extraHeaders?: Record<string, string>
       'Content-Type': 'application/json; charset=utf-8',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+      'Content-Security-Policy-Report-Only': buildCspPolicy(false),
       'Cache-Control': 'no-store, private',
       ...(extraHeaders || {}),
     },
@@ -1423,6 +1434,18 @@ async function runScheduledTasks(cronExpr: string, env: Env): Promise<Record<str
     }
     summary.phase7PublishingJobsChecked = phase7JobsChecked;
 
+    // Phase 8 idempotent check: due scheduled blog posts (never auto-publishes without human review) & open abandoned carts
+    const dueBlogs = await supabaseRest<Array<{ id: string; title: string }>>(
+      env,
+      `blog_posts?status=eq.scheduled&scheduled_publish_at=lte.${encodeURIComponent(nowIso)}&deleted_at=is.null&select=id,title&limit=10`
+    );
+    const openCarts = await supabaseRest<Array<{ id: string }>>(
+      env,
+      `abandoned_carts?status=eq.open&consented_for_recovery=eq.true&recovery_token_expires_at=gt.${encodeURIComponent(nowIso)}&select=id&limit=25`
+    );
+    summary.phase8DueBlogPosts = dueBlogs.data?.length || 0;
+    summary.phase8OpenConsentedCarts = openCarts.data?.length || 0;
+
     // Due scheduled mock tests / daily quizzes (Asia/Kolkata UTC-converted schedule)
     const dueJobs = await supabaseRest<Array<{ id: string; mock_test_id: string | null; title: string }>>(
       env,
@@ -1635,12 +1658,29 @@ export default {
     const previewMode = isPreviewHost(url.hostname);
 
     if (url.pathname === '/sitemap.xml') {
-      const catalog = await loadWorkerSeoCatalog(env);
-      const xml = generateSitemapXml(base, catalog);
+      const xml = generateSitemapIndexXml(base);
       return new Response(xml, {
         headers: {
           'Content-Type': 'application/xml; charset=utf-8',
-          'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+          'Cache-Control': 'public, max-age=1800, s-maxage=3600',
+        },
+      });
+    }
+
+    const subMapMatch = url.pathname.match(/^\/sitemap-(products|categories|exams|pages|posts)\.xml$/);
+    if (subMapMatch) {
+      const kind = subMapMatch[1] as SeoSitemapKind;
+      const catalog = await loadWorkerSeoCatalog(env);
+      const xml = generateSubSitemapXml(base, kind, {
+        products: (catalog?.products ?? SEO_PRODUCTS).filter((p) => p.status === 'published').map((p) => ({ slug: p.slug, lastmod: p.lastUpdated })),
+        categories: (catalog?.categories ?? SEO_CATEGORIES).filter((c) => c.status === 'active').map((c) => ({ slug: c.slug })),
+        exams: INITIAL_MOCK_TESTS.filter((t) => t.published).map((t) => ({ slug: t.slug, lastmod: t.updatedAt })),
+        posts: (catalog?.blogArticles ?? []).map((a) => ({ slug: a.slug, lastmod: a.publishedAt })),
+      });
+      return new Response(xml, {
+        headers: {
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=1800, s-maxage=3600',
         },
       });
     }

@@ -37,3 +37,14 @@ jobs:
 
       - name: Verify Cloudflare Worker bundle
         run: npm run cf:check
+
+      - name: Secret exposure check
+        run: |
+          if grep -rnIE "(sk_live_[A-Za-z0-9]{16,}|rzp_live_[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)" src/ server.ts worker/ supabase/; then
+            echo "Potential secret detected in source code!"
+            exit 1
+          fi
+          echo "No hardcoded private keys or live tokens detected."
+
+      - name: Dependency audit summary (informational)
+        run: npm audit --audit-level=high || true

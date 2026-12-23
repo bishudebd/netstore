@@ -17,6 +17,10 @@ import { registerPhase4Routes } from './src/server/examRoutes.ts';
 import { registerPhase5RawWebhookRoute, registerPhase5Routes } from './src/server/commerceRoutes.ts';
 import { registerPhase6BinaryRoutes, registerPhase6Routes } from './src/server/customerRoutes.ts';
 import { registerPhase7Routes } from './src/server/verificationRoutes.ts';
+import { registerPhase8Routes } from './src/server/growthRoutes.ts';
+import { registerPhase9Routes } from './src/server/securityRoutes.ts';
+import { buildCspPolicy, isOriginAllowedForCors } from './src/shared/securityHardening.ts';
+import { loadSecurityState } from './src/server/securityStore.ts';
 import {
   formatFileSize,
   hasPdfMagicBytes,
@@ -350,19 +354,61 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Baseline security headers (avoid X-Frame-Options so AI Studio iframe works)
+  // Phase 9 security headers, request IDs, strict CORS allowlist & maintenance gate
   app.use((req: Request, res: Response, next: NextFunction) => {
+    const reqId = crypto.randomUUID();
+    res.setHeader('X-Request-Id', reqId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader(
-      'Content-Security-Policy-Report-Only',
-      "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://apis.google.com https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.googleapis.com https://*.firebaseio.com https://*.supabase.co; frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com;"
-    );
+
     const reqHost = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() || req.headers.host || '';
-    if (isPreviewHost(reqHost)) {
+    const preview = isPreviewHost(reqHost);
+    const secState = loadSecurityState();
+    const cspHeaderName = secState.settings.cspMode === 'enforce' && !preview
+      ? 'Content-Security-Policy'
+      : 'Content-Security-Policy-Report-Only';
+    res.setHeader(cspHeaderName, buildCspPolicy(preview));
+
+    const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol;
+    if (secState.settings.hstsEnabled && proto === 'https' && !preview && !/^localhost|127\.0\.0\.1/.test(reqHost)) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    if (preview) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }
+
+    // Strict CORS allowlist (never wildcard on authenticated routes)
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (req.path.startsWith('/api/') && origin && isOriginAllowedForCors(origin, reqHost)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Actor-Email');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') return res.status(204).end();
+    }
+
+    // Emergency maintenance gate: ALWAYS keep webhooks, health, maintenance status, and admin operational
+    const isExempt =
+      req.path.startsWith('/api/webhooks/') ||
+      req.path.startsWith('/api/admin/') ||
+      req.path === '/api/health' ||
+      req.path === '/api/maintenance/status' ||
+      req.path.startsWith('/api/security/');
+    if (!isExempt) {
+      if (secState.maintenance.disableNewPurchases && req.method === 'POST' && req.path.includes('/checkout')) {
+        return res.status(503).json({ ok: false, maintenance: true, error: secState.maintenance.maintenanceMessage });
+      }
+      if (secState.maintenance.disableRegistrations && req.method === 'POST' && req.path.includes('/register')) {
+        return res.status(503).json({ ok: false, maintenance: true, error: secState.maintenance.maintenanceMessage });
+      }
+      if (secState.maintenance.restrictDownloads && req.path.startsWith('/api/downloads/')) {
+        return res.status(503).json({ ok: false, maintenance: true, error: secState.maintenance.maintenanceMessage });
+      }
+    }
+
     next();
   });
 
@@ -506,6 +552,24 @@ async function startServer() {
     requireAdminPdfAccess,
     checkRateLimit,
     getClientIp,
+  });
+
+  // Phase 8 Advanced SEO, Marketing, Blog CMS & Business Automation routes
+  registerPhase8Routes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    getRequestBaseUrl,
+    maskEmail,
+  });
+
+  // Phase 9 Advanced Security, 2FA, Backups, Disaster Recovery & Maintenance routes
+  registerPhase9Routes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
+    maskEmail,
+    storeMode: STORE_MODE,
   });
 
   // ---------------------------------------------------------------------------
@@ -1486,22 +1550,8 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // Dynamic SEO Routes (Sitemap, Robots, Slug Redirect Registry)
+  // Dynamic SEO Redirect Registry (/sitemap*.xml & /robots.txt served by Phase 8)
   // ---------------------------------------------------------------------------
-  app.get('/sitemap.xml', (req: Request, res: Response) => {
-    const base = getRequestBaseUrl(req);
-    const xml = generateSitemapXml(base);
-    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
-    res.send(xml);
-  });
-
-  app.get('/robots.txt', (req: Request, res: Response) => {
-    const base = getRequestBaseUrl(req);
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
-    res.send(generateRobotsTxt(base));
-  });
 
   const redirectSchema = z.object({
     type: z.enum(['product', 'category', 'gone']),
@@ -1519,7 +1569,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/seo/redirects', (req: Request, res: Response) => {
+  app.post('/api/seo/redirects', async (req: Request, res: Response) => {
+    if (!(await requireAdminPdfAccess(req, res))) return;
     if (!checkRateLimit(`seo-redirect:${getClientIp(req)}`, 30, 60_000)) {
       return res.status(429).json({ ok: false, error: 'Too many redirect updates. Please wait a moment.' });
     }

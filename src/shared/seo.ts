@@ -781,9 +781,95 @@ export function generateSitemapXml(rawBaseUrl?: string, catalog?: SeoCatalogSour
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>`;
 }
 
+export type SeoSitemapKind = 'products' | 'categories' | 'exams' | 'pages' | 'posts';
+
+export interface SplitSitemapInput {
+  products: Array<{ slug: string; lastmod?: string }>;
+  categories: Array<{ slug: string; lastmod?: string }>;
+  exams: Array<{ slug: string; lastmod?: string }>;
+  cmsPages?: Array<{ slug: string; lastmod?: string }>;
+  posts: Array<{ slug: string; lastmod?: string }>;
+}
+
+export function generateSitemapIndexXml(rawBaseUrl?: string): string {
+  const baseUrl = normalizeBaseUrl(rawBaseUrl);
+  const today = new Date().toISOString().slice(0, 10);
+  const parts: SeoSitemapKind[] = ['products', 'categories', 'exams', 'pages', 'posts'];
+  const items = parts
+    .map((p) => `  <sitemap><loc>${escapeXml(`${baseUrl}/sitemap-${p}.xml`)}</loc><lastmod>${today}</lastmod></sitemap>`)
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${items}\n</sitemapindex>`;
+}
+
+export function generateSubSitemapXml(
+  rawBaseUrl: string | undefined,
+  kind: SeoSitemapKind,
+  input: SplitSitemapInput
+): string {
+  const baseUrl = normalizeBaseUrl(rawBaseUrl);
+  const today = new Date().toISOString().slice(0, 10);
+  const entries: Array<{ loc: string; lastmod?: string; changefreq: string; priority: string }> = [];
+
+  if (kind === 'products') {
+    for (const p of input.products.slice(0, 50_000)) {
+      entries.push({ loc: `${baseUrl}/product/${encodeURIComponent(p.slug)}`, lastmod: p.lastmod || today, changefreq: 'weekly', priority: '0.9' });
+    }
+  } else if (kind === 'categories') {
+    for (const c of input.categories.slice(0, 50_000)) {
+      entries.push({ loc: `${baseUrl}/category/${encodeURIComponent(c.slug)}`, lastmod: c.lastmod || today, changefreq: 'weekly', priority: '0.8' });
+    }
+  } else if (kind === 'exams') {
+    for (const e of input.exams.slice(0, 50_000)) {
+      entries.push({ loc: `${baseUrl}/mock-test/${encodeURIComponent(e.slug)}`, lastmod: e.lastmod || today, changefreq: 'weekly', priority: '0.8' });
+    }
+  } else if (kind === 'posts') {
+    for (const post of input.posts.slice(0, 50_000)) {
+      entries.push({ loc: `${baseUrl}/blog/${encodeURIComponent(post.slug)}`, lastmod: post.lastmod || today, changefreq: 'monthly', priority: '0.7' });
+    }
+  } else {
+    const staticPages = [
+      { path: '/', priority: '1.0', changefreq: 'daily' },
+      { path: '/products', priority: '0.9', changefreq: 'daily' },
+      { path: '/categories', priority: '0.8', changefreq: 'weekly' },
+      { path: '/bundles', priority: '0.8', changefreq: 'weekly' },
+      { path: '/free-resources', priority: '0.8', changefreq: 'weekly' },
+      { path: '/mock-tests', priority: '0.9', changefreq: 'weekly' },
+      { path: '/bestsellers', priority: '0.7', changefreq: 'weekly' },
+      { path: '/featured', priority: '0.7', changefreq: 'weekly' },
+      { path: '/blog', priority: '0.7', changefreq: 'weekly' },
+      { path: '/about', priority: '0.5', changefreq: 'monthly' },
+      { path: '/help', priority: '0.5', changefreq: 'monthly' },
+      { path: '/contact', priority: '0.5', changefreq: 'monthly' },
+      { path: '/verify-order', priority: '0.4', changefreq: 'monthly' },
+      ...SEO_POLICIES.map((pol) => ({ path: `/${pol.slug}`, priority: '0.3', changefreq: 'yearly' })),
+    ];
+    for (const pg of staticPages) {
+      entries.push({ loc: `${baseUrl}${pg.path}`, lastmod: today, changefreq: pg.changefreq, priority: pg.priority });
+    }
+    for (const cp of input.cmsPages || []) {
+      entries.push({ loc: `${baseUrl}/${encodeURIComponent(cp.slug)}`, lastmod: cp.lastmod || today, changefreq: 'monthly', priority: '0.6' });
+    }
+  }
+
+  const seen = new Set<string>();
+  const unique = entries.filter((e) => {
+    if (seen.has(e.loc)) return false;
+    seen.add(e.loc);
+    return true;
+  });
+
+  const urlNodes = unique
+    .map((e) => `  <url><loc>${escapeXml(e.loc)}</loc>${e.lastmod ? `<lastmod>${escapeXml(e.lastmod)}</lastmod>` : ''}<changefreq>${e.changefreq}</changefreq><priority>${e.priority}</priority></url>`)
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>`;
+}
+
 export function generateRobotsTxt(rawBaseUrl?: string): string {
   const baseUrl = normalizeBaseUrl(rawBaseUrl);
   return [
+    '# NETDigital Robots.txt',
+    '# NOTE: robots.txt guides crawlers; it does NOT secure private files or admin pages.',
     'User-agent: *',
     'Allow: /',
     'Disallow: /admin',
@@ -796,6 +882,7 @@ export function generateRobotsTxt(rawBaseUrl?: string): string {
     'Disallow: /forgot-password',
     'Disallow: /search',
     'Disallow: /api/',
+    'Disallow: /private/',
     `Sitemap: ${baseUrl}/sitemap.xml`,
     '',
   ].join('\n');
@@ -804,12 +891,15 @@ export function generateRobotsTxt(rawBaseUrl?: string): string {
 /**
  * Helper to format head SEO tags string for SSR injection.
  */
-export function buildSeoHeadTags(meta: RouteSeoMeta): string {
+export function buildSeoHeadTags(meta: RouteSeoMeta, gscVerificationMeta?: string): string {
   const lines = [
     `<title>${escapeHtml(meta.title)}</title>`,
     `<meta name="description" content="${escapeHtml(meta.description)}" />`,
     `<meta name="robots" content="${escapeHtml(meta.robots)}" />`,
   ];
+  if (gscVerificationMeta && gscVerificationMeta.trim()) {
+    lines.push(`<meta name="google-site-verification" content="${escapeHtml(gscVerificationMeta.trim())}" />`);
+  }
   if (meta.canonicalUrl) {
     lines.push(`<link rel="canonical" href="${escapeHtml(meta.canonicalUrl)}" />`);
     lines.push(`<meta property="og:url" content="${escapeHtml(meta.canonicalUrl)}" />`);

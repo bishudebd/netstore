@@ -68,6 +68,15 @@ import { AdminCustomersPanel } from '../components/AdminCustomersPanel';
 import { AdminSupportPanel } from '../components/AdminSupportPanel';
 import { AdminNotificationsPanel } from '../components/AdminNotificationsPanel';
 import { AdminVerificationCentre } from '../components/AdminVerificationCentre';
+import {
+  AdminAutomationCentrePanel,
+  AdminBlogPanel,
+  AdminEmailAndCartPanel,
+  AdminGrowthAnalyticsPanel,
+  AdminReferralsAffiliatesPanel,
+  AdminSeoGrowthPanel,
+} from '../components/AdminGrowthPanels';
+import { AdminSecurityCentre } from '../components/AdminSecurityCentre';
 import { fetchSecurityLogs, fetchVerifications } from '../lib/adminApi';
 import type { SecurityEventLog } from '../shared/siteBuilder';
 import {
@@ -1193,7 +1202,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
 
           {/* AUTOMATION & FREE QUOTA MONITORING */}
           {section === 'automation' && (
-            <div className="space-y-6">
+            <div className="space-y-8">
+              <AdminAutomationCentrePanel />
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {automations.map((job) => {
                   const pct = Math.min(100, Math.round((job.quotaUsed / Math.max(1, job.quotaLimit)) * 100));
@@ -1250,7 +1260,8 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
 
           {/* EMAIL SYSTEM */}
           {section === 'emails' && (
-            <div className="space-y-6">
+            <div className="space-y-8">
+              <AdminEmailAndCartPanel />
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 <div className="lg:col-span-4 divide-y divide-[#0B132B]/8 border border-[#0B132B]/10 bg-white dark:divide-white/10 dark:border-white/10 dark:bg-[#0E1833]">
                   {emailTemplates.map((t) => (
@@ -1312,7 +1323,14 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {/* DYNAMIC SUPER ADMIN & PHASE 1 MODULES */}
           {section === 'website-builder' && <AdminSiteBuilder />}
           {section === 'appearance' && <AdminAppearancePanel />}
-          {section === 'marketing' && <AdminMarketingPanel />}
+          {section === 'marketing' && (
+            <div className="space-y-8">
+              <AdminGrowthAnalyticsPanel />
+              <AdminReferralsAffiliatesPanel />
+              <AdminBlogPanel />
+              <AdminMarketingPanel />
+            </div>
+          )}
           {section === 'rbac' && <AdminRbacPanel />}
           {section === 'verifications' && (
             <div className="space-y-8">
@@ -1334,12 +1352,18 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {section === 'notifications' && <AdminNotificationsPanel />}
 
           {/* SEO MANAGER */}
-          {section === 'seo' && <AdminSeoManager />}
+          {section === 'seo' && (
+            <div className="space-y-8">
+              <AdminSeoGrowthPanel />
+              <AdminSeoManager />
+            </div>
+          )}
           {section === 'mock-tests' && <AdminMockTestsPanel />}
 
           {/* INTEGRATIONS & SYSTEM HEALTH */}
           {section === 'integrations' && (
-            <div className="space-y-6">
+            <div className="space-y-8">
+              <AdminSecurityCentre />
               <div className="border border-[#0B132B]/10 bg-white p-6 dark:border-white/10 dark:bg-[#0E1833]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-editorial text-xl font-semibold">System Health &amp; Integration Status</h2>

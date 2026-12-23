@@ -116,7 +116,7 @@ export const AdminSeoManager: React.FC = () => {
           : { type: redirectType, oldSlug: cleanedOld, newSlug: cleanedNew, status: 301 };
       const res = await fetch('/api/seo/redirects', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'NETodayAdmin' },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
