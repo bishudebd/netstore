@@ -206,25 +206,38 @@ export const AdminProductsManager: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || uploading || actionBusy) return;
+    const publishNow = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'publish';
     setSaving(true);
-    const payload: Partial<ExtendedProductRecord> = {
-      ...form,
-      tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
-      tableOfContents: tocInput.split('\n').map((t) => t.trim()).filter(Boolean),
-    };
-    const res = await saveAdminProduct(firebaseUser, payload, editing?.id);
-    if (!res.ok || !res.product) {
-      setSaving(false);
-      notify(res.error || 'Could not save product.', 'error');
-      return;
-    }
-    notify(editing ? 'Product updated as draft. Submit again for verification.' : 'Product created as draft.', 'success');
-    const savedProduct = res.product;
-    setEditing(savedProduct);
-    setForm(savedProduct);
-    setProducts((prev) => [savedProduct, ...prev.filter((p) => p.id !== savedProduct.id)]);
     try {
+      const payload: Partial<ExtendedProductRecord> = {
+        ...form,
+        tags: tagsInput.split(',').map((t) => t.trim()).filter(Boolean),
+        tableOfContents: tocInput.split('\n').map((t) => t.trim()).filter(Boolean),
+      };
+      const res = await saveAdminProduct(firebaseUser, payload, editing?.id);
+      if (!res.ok || !res.product) {
+        notify(res.error || 'Could not save product.', 'error');
+        return;
+      }
+      let savedProduct = res.product;
+      if (publishNow) {
+        const published = await performAdminProductAction(firebaseUser, savedProduct.id, 'publish');
+        if (published.ok && published.product) {
+          savedProduct = published.product;
+          notify('Product saved and published.', 'success');
+        } else {
+          notify('Product saved as draft. ' + (published.error || 'Could not publish.'), 'error');
+        }
+      } else {
+        notify(editing ? 'Product saved as draft. Choose Publish when ready.' : 'Product created as draft. Attach the main PDF, then publish.', 'success');
+      }
+      setEditing(savedProduct);
+      setForm(savedProduct);
+      setProducts((prev) => [savedProduct, ...prev.filter((p) => p.id !== savedProduct.id)]);
       await Promise.all([loadAll(), refreshSiteConfig()]);
+    } catch {
+      notify('Could not confirm the operation. Refresh Products to check the saved status.', 'error');
     } finally {
       setSaving(false);
     }
@@ -308,7 +321,7 @@ export const AdminProductsManager: React.FC = () => {
         }
         setDeleteTarget(null);
       }
-      notify(action === 'delete' ? 'Product moved to Trash. You can restore it later.' : action === 'restore' ? 'Product restored as draft.' : `Updated "${prod.title}".`, 'success');
+      notify(action === 'delete' ? 'Product moved to Trash. You can restore it later.' : action === 'restore' ? 'Product restored as draft.' : action === 'publish' ? 'Product published successfully.' : action === 'unpublish' ? 'Product unpublished.' : `Updated "${prod.title}".`, 'success');
       await Promise.all([loadAll(), refreshSiteConfig()]);
     } catch {
       notify('Could not complete the request. Please refresh and check the product status.', 'error');
@@ -560,14 +573,19 @@ export const AdminProductsManager: React.FC = () => {
                             <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'toggle-featured')} className={secondary} aria-pressed={p.featured}>
                               <Star className={`h-3.5 w-3.5 ${p.featured ? 'text-[#D4AF37]' : ''}`} fill={p.featured ? 'currentColor' : 'none'} /> {p.featured ? 'Featured' : 'Feature'}
                             </button>
-                            {wf === 'draft' && (
+                            {requireVerification && wf === 'draft' && (
                               <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'submit-review')} className={secondary}>
                                 <Send className="h-3.5 w-3.5" /> Submit for Review
                               </button>
                             )}
-                            {wf === 'verified' && (
+                            {wf !== 'published' && (!requireVerification || wf === 'verified') && (
                               <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'publish')} className={secondary}>
                                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Publish
+                              </button>
+                            )}
+                            {p.status === 'published' && (
+                              <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'unpublish')} className={secondary}>
+                                <Archive className="h-3.5 w-3.5" /> Unpublish
                               </button>
                             )}
                             {p.status === 'published' && (
@@ -590,11 +608,11 @@ export const AdminProductsManager: React.FC = () => {
         )}
       </div>
 
-      {requireVerification && (
-        <p className="text-[11px] text-[#64748B]">
-          Verification gate active: new products must be reviewed and approved inside the Verification Centre before going live.
-        </p>
-      )}
+      <p className="text-[11px] text-[#64748B]">
+        {requireVerification
+          ? 'Products must be approved in the Verification Centre before publishing.'
+          : 'Attach the main PDF and choose Publish to publish directly as Super Admin.'}
+      </p>
 
       {/* Professional Tabbed Product Editor Modal */}
       {editorOpen && (
@@ -1117,12 +1135,18 @@ export const AdminProductsManager: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || uploading || actionBusy}
                   className="inline-flex items-center gap-1.5 bg-[#0B132B] px-5 py-2 font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer"
                 >
                   {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>{editing ? 'Save Changes' : 'Create Product'}</span>
                 </button>
+                {!requireVerification && editing?.hasPdfAttached && (
+                  <button type="submit" value="publish" disabled={saving || uploading || actionBusy}
+                    className="inline-flex items-center gap-1.5 rounded bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer">
+                    <CheckCircle2 className="h-4 w-4" /> Save &amp; Publish
+                  </button>
+                )}
               </div>
             </form>
           </div>

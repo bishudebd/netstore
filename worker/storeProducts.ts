@@ -139,9 +139,19 @@ async function transition(env:Env,p:Row,action:string,body:Row,actor:Authenticat
     const r=await supabaseRest<Row[]>(env,'products?id=eq.'+pathId(p.id)+'&updated_at=eq.'+pathId(p.updated_at),{method:'PATCH',body:JSON.stringify({...patch,updated_at:now()})});
     if(!r.ok)return dbError(json,r,'Could not update product.');
     saved=r.data?.[0];
+  }else if(action==='publish'){
+    const r=await supabaseRpc<{product:Row;verification:Row}>(env,'store_direct_publish_product',{
+      p_id:p.id,p_expected:p.updated_at,p_actor:actor.email
+    });
+    if(!r.ok||!r.data){
+      let code='';try{code=JSON.parse(r.error||'{}').code||'';}catch{}
+      if(code==='22023')return error(json,'Attach a main PDF, select an active category and complete the product details before publishing.',400);
+      return dbError(json,r,'Could not publish product.');
+    }
+    saved=r.data.product;
   }else{
     const v=(await getRows(env,'product_verifications','product_id=eq.'+pathId(p.id)+'&limit=1'))[0];
-    if((action==='publish'||action==='schedule')&&(!['verified','published'].includes(p.verification_status)||v?.status!==p.verification_status))return error(json,'Approve the product in the Product Verification Centre before publishing.',409);
+    if(action==='schedule'&&(!['verified','published'].includes(p.verification_status)||v?.status!==p.verification_status))return error(json,'Approve the product in the Product Verification Centre before publishing.',409);
     const when=action==='schedule'&&typeof body.scheduledPublishAt==='string'?body.scheduledPublishAt:undefined;
     if(action==='schedule'&&(!when||!Number.isFinite(Date.parse(when))||Date.parse(when)<=Date.now()))return error(json,'Choose a future publication date.');
     const c=action==='submit-review'?emptyChecks():checks(v?.checklist);
@@ -224,7 +234,7 @@ export async function handleProductAdmin(request:Request,env:Env,url:URL,json:Js
           const d=asProduct(p,files,versions);
           return {...asVerification(p,verifications.find(v=>v.product_id===p.id)),productSlug:p.slug,productPricePaise:d.discountedPricePaise,
             productRegularPricePaise:d.regularPricePaise,productIsFree:d.isFree,hasPdfAttached:d.hasPdfAttached,fileSize:d.fileSize,version:d.version};
-        });return json({ok:true,items,requireVerificationBeforePublish:true});
+        });return json({ok:true,items,requireVerificationBeforePublish:false});
       }
       if(path===ROOT+'/analytics'){
         const [orders,logs]=await Promise.all([getRows(env,'orders','select=payment_status,total_paise,order_items(product_id,price_paise,title,version,file_format)&order=created_at.desc&limit=1000'),getRows(env,'download_logs','order=downloaded_at.desc&limit=1000')]);
@@ -234,7 +244,7 @@ export async function handleProductAdmin(request:Request,env:Env,url:URL,json:Js
       const status=url.searchParams.get('status')||'all',search=(url.searchParams.get('search')||'').trim().toLowerCase();
       const includeDeleted=url.searchParams.get('includeDeleted')==='1';
       const list=decoratedProducts.filter(p=>(status==='trash'?Boolean(p.deletedAt):(includeDeleted||!p.deletedAt)&&(status==='all'||p.status===status||p.verificationStatus===status))&&(!search||[p.title,p.id,p.slug,p.examName||''].some(s=>s.toLowerCase().includes(search))));
-      return json({ok:true,products:list,requireVerificationBeforePublish:true});
+      return json({ok:true,products:list,requireVerificationBeforePublish:false});
     }
     if(path==='/api/admin/downloads/logs'&&method==='GET'){
       const logs=await getRows(env,'download_logs','order=downloaded_at.desc&limit=200');

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
+  normalizeCheckoutPhone,
   computeRevenueAnalytics,
   computeServerQuote,
   type CommerceOrder,
@@ -376,7 +377,7 @@ export function registerPhase5Routes(app: Express, deps: Phase5RouteDeps): void 
     couponCode: z.string().max(40).optional(),
     customerName: z.string().min(2).max(120),
     customerEmail: z.string().email().max(160),
-    customerPhone: z.string().min(7).max(24),
+    customerPhone: z.string().max(32).refine((value) => normalizeCheckoutPhone(value) !== null, "Valid 10-digit Indian mobile number required").transform((value) => normalizeCheckoutPhone(value)!),
     customerState: z.string().max(80).optional(),
     billingGstin: z.string().max(20).optional(),
     userId: z.string().max(120).optional(),

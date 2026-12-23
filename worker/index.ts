@@ -7,6 +7,7 @@
  * Zero local filesystem persistence. Zero heavy PDF rendering in free Workers.
  */
 
+import { normalizeCheckoutPhone } from '../src/shared/commerce.ts';
 import { SERVER_CATALOG, calculateServerTotals } from '../src/server/pricing.ts';
 import { isPreviewHost, isRouteGone, parsePathToRoute, resolveRedirect } from '../src/shared/routes.ts';
 import {
@@ -414,6 +415,9 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
       return json({ ok: false, error: 'Complete required billing fields and accept terms.' }, 400);
     }
 
+    const customerPhone = normalizeCheckoutPhone(body.customerPhone);
+    if (!customerPhone) return json({ ok: false, error: 'A valid 10-digit Indian mobile number is required.' }, 400);
+
     const quote = calculateServerTotals(body.productIds, body.couponCode);
     if (quote.error) return json({ ok: false, error: quote.error }, 400);
 
@@ -432,6 +436,7 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
             user_id: user?.id || null,
             customer_name: body.customerName,
             customer_email: body.customerEmail,
+            customer_phone: customerPhone,
             subtotal_paise: 0,
             discount_paise: 0,
             tax_paise: 0,
@@ -475,7 +480,7 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
             user_id: user?.id || null,
             customer_name: body.customerName,
             customer_email: body.customerEmail,
-            customer_phone: body.customerPhone || null,
+            customer_phone: customerPhone,
             customer_state: body.customerState || null,
             coupon_code: quote.appliedCoupon || null,
             subtotal_paise: quote.subtotalPaise,
