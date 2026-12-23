@@ -118,6 +118,8 @@ export const AdminProductsManager: React.FC = () => {
   const [tagsInput, setTagsInput] = useState('');
   const [tocInput, setTocInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ExtendedProductRecord | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
   const [mediaTarget, setMediaTarget] = useState<'cover' | 'seo' | 'gallery' | null>(null);
 
   // Version & PDF upload state
@@ -132,7 +134,7 @@ export const AdminProductsManager: React.FC = () => {
   const loadAll = async () => {
     setLoading(true);
     const [pRes, cRes, aRes] = await Promise.all([
-      fetchAdminProducts(firebaseUser, statusFilter, search),
+      fetchAdminProducts(firebaseUser, statusFilter),
       fetchAdminCategories(firebaseUser),
       fetchProductAnalytics(firebaseUser),
     ]);
@@ -157,6 +159,7 @@ export const AdminProductsManager: React.FC = () => {
   const sortedProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = products.filter((p) => {
+      if (statusFilter === 'trash' ? !p.deletedAt : Boolean(p.deletedAt)) return false;
       if (!q) return true;
       return (
         p.title.toLowerCase().includes(q) ||
@@ -170,12 +173,15 @@ export const AdminProductsManager: React.FC = () => {
     else if (sortBy === 'sales') list = [...list].sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0));
     else list = [...list].sort((a, b) => (b.updatedAt || b.lastUpdated).localeCompare(a.updatedAt || a.lastUpdated));
     return list;
-  }, [products, search, sortBy]);
+  }, [products, search, sortBy, statusFilter]);
 
   const openCreate = () => {
     setEditing(null);
     const defaultCat = categories.find((c) => !c.deletedAt && c.status === 'active')?.id;
     if (!defaultCat) { notify('Create an active category before adding products.', 'error'); return; }
+    setStatusFilter('all');
+    setSearch('');
+    setSelectedIds([]);
     setForm(makeEmptyProduct(defaultCat));
     setTagsInput('');
     setTocInput('');
@@ -191,6 +197,7 @@ export const AdminProductsManager: React.FC = () => {
     setTocInput((prod.tableOfContents || []).join('\n'));
     setUploadVersion(prod.version || '1.0');
     setChangeNotes('');
+    setVersions([]);
     setEditorTab(initialTab);
     setEditorOpen(true);
     const vRes = await fetchProductVersions(firebaseUser, prod.id);
@@ -206,15 +213,21 @@ export const AdminProductsManager: React.FC = () => {
       tableOfContents: tocInput.split('\n').map((t) => t.trim()).filter(Boolean),
     };
     const res = await saveAdminProduct(firebaseUser, payload, editing?.id);
-    setSaving(false);
     if (!res.ok || !res.product) {
+      setSaving(false);
       notify(res.error || 'Could not save product.', 'error');
       return;
     }
     notify(editing ? 'Product updated as draft. Submit again for verification.' : 'Product created as draft.', 'success');
-    setEditing(res.product);
-    setForm(res.product);
-    await Promise.all([loadAll(), refreshSiteConfig()]);
+    const savedProduct = res.product;
+    setEditing(savedProduct);
+    setForm(savedProduct);
+    setProducts((prev) => [savedProduct, ...prev.filter((p) => p.id !== savedProduct.id)]);
+    try {
+      await Promise.all([loadAll(), refreshSiteConfig()]);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handlePdfUpload = async (file: File | null) => {
@@ -278,13 +291,30 @@ export const AdminProductsManager: React.FC = () => {
     prod: ExtendedProductRecord,
     action: 'archive' | 'delete' | 'restore' | 'publish' | 'unpublish' | 'toggle-featured' | 'submit-review'
   ) => {
-    const res = await performAdminProductAction(firebaseUser, prod.id, action);
-    if (!res.ok) {
-      notify(res.error || 'Action failed.', 'error');
-      return;
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      const res = await performAdminProductAction(firebaseUser, prod.id, action);
+      if (!res.ok) {
+        notify(res.error || 'Action failed.', 'error');
+        return;
+      }
+      if (action === 'delete' || action === 'restore') {
+        setProducts((prev) => prev.filter((p) => p.id !== prod.id));
+        setSelectedIds((prev) => prev.filter((id) => id !== prod.id));
+        if (editing?.id === prod.id) {
+          setEditing(null);
+          setEditorOpen(false);
+        }
+        setDeleteTarget(null);
+      }
+      notify(action === 'delete' ? 'Product moved to Trash. You can restore it later.' : action === 'restore' ? 'Product restored as draft.' : `Updated "${prod.title}".`, 'success');
+      await Promise.all([loadAll(), refreshSiteConfig()]);
+    } catch {
+      notify('Could not complete the request. Please refresh and check the product status.', 'error');
+    } finally {
+      setActionBusy(false);
     }
-    notify(`Updated "${prod.title}".`, 'success');
-    await Promise.all([loadAll(), refreshSiteConfig()]);
   };
 
   const handleDuplicate = async (prod: ExtendedProductRecord) => {
@@ -363,7 +393,7 @@ export const AdminProductsManager: React.FC = () => {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border border-[#0B132B]/10 bg-white p-4 dark:border-white/10 dark:bg-[#0E1833]">
         <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
+          <div className="relative min-w-0 basis-full flex-1 sm:min-w-[220px] sm:basis-auto">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#64748B]" />
             <input
               type="search"
@@ -375,7 +405,7 @@ export const AdminProductsManager: React.FC = () => {
           </div>
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => { setStatusFilter(e.target.value); setSelectedIds([]); }}
             className="border border-[#0B132B]/20 bg-[#FAF9F6] px-2.5 py-2 text-xs dark:border-white/20 dark:bg-[#0B132B]"
           >
             <option value="all">All Active</option>
@@ -433,195 +463,130 @@ export const AdminProductsManager: React.FC = () => {
         </div>
       )}
 
-      {/* Table */}
-      <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
+      {/* Responsive product list: essential actions stay visible at every screen width. */}
+      <div className="border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
         {loading ? (
           <div className="flex items-center justify-center gap-2 p-10 text-xs text-[#64748B]">
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>Loading products...</span>
           </div>
+        ) : sortedProducts.length === 0 ? (
+          <div className="px-4 py-8 text-center text-xs text-[#64748B]">
+            {statusFilter === 'trash' ? 'Trash is empty.' : 'No products match the current filter.'}
+          </div>
         ) : (
-          <table className="w-full min-w-[820px] text-left text-xs">
-            <thead className="border-b border-[#0B132B]/10 text-[#64748B] dark:border-white/10">
-              <tr>
-                <th className="w-9 px-3 py-3">
-                  <input
-                    type="checkbox"
-                    checked={sortedProducts.length > 0 && selectedIds.length === sortedProducts.length}
-                    onChange={(e) => setSelectedIds(e.target.checked ? sortedProducts.map((p) => p.id) : [])}
-                  />
-                </th>
-                <th className="px-3 py-3 font-medium">Product</th>
-                <th className="px-3 py-3 font-medium">Price</th>
-                <th className="px-3 py-3 font-medium">Files / Ver.</th>
-                <th className="px-3 py-3 font-medium">Workflow</th>
-                <th className="px-3 py-3 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#0B132B]/8 dark:divide-white/10">
-              {sortedProducts.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-[#64748B]">
-                    No products match the current filter.
-                  </td>
-                </tr>
-              ) : (
-                sortedProducts.map((p) => {
-                  const wf = p.verificationStatus || (p.status === 'published' ? 'published' : 'draft');
-                  return (
-                    <tr key={p.id} className="hover:bg-[#FAF9F6] dark:hover:bg-[#162440]/40">
-                      <td className="px-3 py-3">
+          <>
+            <label className="flex items-center gap-2 border-b border-[#0B132B]/10 px-4 py-3 text-xs font-medium text-[#64748B] dark:border-white/10">
+              <input
+                type="checkbox"
+                checked={sortedProducts.every((p) => selectedIds.includes(p.id))}
+                onChange={(e) => setSelectedIds(e.target.checked ? sortedProducts.map((p) => p.id) : [])}
+              />
+              Select all ({sortedProducts.length})
+            </label>
+            <div className="divide-y divide-[#0B132B]/10 dark:divide-white/10">
+              {sortedProducts.map((p) => {
+                const wf = p.verificationStatus || (p.status === 'published' ? 'published' : 'draft');
+                const secondary = 'inline-flex min-h-9 items-center gap-1.5 rounded border border-[#0B132B]/10 px-2.5 py-1.5 text-xs font-medium text-[#64748B] hover:border-[#D4AF37] hover:text-[#0B132B] disabled:opacity-50 dark:border-white/15 dark:text-[#94A3B8] dark:hover:text-white cursor-pointer';
+                return (
+                  <article key={p.id} className="min-w-0 space-y-3 p-3 sm:p-4">
+                    <div className="grid min-w-0 grid-cols-2 gap-3 text-xs lg:grid-cols-[minmax(0,1fr)_6.5rem_9rem_7rem] lg:items-center">
+                      <div className="col-span-2 flex min-w-0 items-start gap-2.5 lg:col-span-1">
                         <input
                           type="checkbox"
+                          aria-label={`Select ${p.title}`}
                           checked={selectedIds.includes(p.id)}
                           onChange={() => toggleSelect(p.id)}
+                          className="mt-3 shrink-0"
                         />
-                      </td>
-                      <td className="px-3 py-3">
-                        <div className="flex items-center gap-2.5">
-                          {p.coverImage ? (
-                            <img src={p.coverImage} alt="" className="h-10 w-8 rounded object-cover" />
-                          ) : (
-                            <div className="flex h-10 w-8 items-center justify-center rounded bg-[#071426] text-[10px] font-bold text-[#F9D978]">
-                              PDF
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <p className="truncate font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{p.title}</p>
-                            <p className="truncate font-mono text-[10px] text-[#64748B]">
-                              {p.id} · /{p.slug}
-                            </p>
-                          </div>
+                        {p.coverImage ? (
+                          <img src={p.coverImage} alt="" className="h-14 w-11 shrink-0 rounded object-cover" />
+                        ) : (
+                          <div className="flex h-14 w-11 shrink-0 items-center justify-center rounded bg-[#071426] text-[10px] font-bold text-[#F9D978]">PDF</div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="break-words text-sm font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{p.title}</p>
+                          <p className="break-all font-mono text-[10px] text-[#64748B]">{p.id} · /{p.slug}</p>
                         </div>
-                      </td>
-                      <td className="px-3 py-3 tabular-nums">
+                      </div>
+                      <div className="tabular-nums">
+                        <p className="mb-1 text-[10px] font-medium text-[#64748B]">Price</p>
                         {p.isFree ? (
                           <span className="font-semibold text-emerald-700 dark:text-emerald-400">FREE</span>
                         ) : (
                           <>
                             <span className="font-semibold">{formatINR(p.discountedPricePaise)}</span>
                             {p.discountedPricePaise < p.regularPricePaise && (
-                              <span className="ml-1.5 text-[10px] text-[#64748B] line-through">
-                                {formatINR(p.regularPricePaise)}
-                              </span>
+                              <span className="ml-1.5 text-[10px] text-[#64748B] line-through">{formatINR(p.regularPricePaise)}</span>
                             )}
                           </>
                         )}
-                      </td>
-                      <td className="px-3 py-3">
+                      </div>
+                      <div>
+                        <p className="mb-1 text-[10px] font-medium text-[#64748B]">Files / Version</p>
                         <p className="font-medium">v{p.version} · {p.fileSize}</p>
-                        <p className="text-[10px] text-[#64748B]">
-                          {p.hasPdfAttached ? 'PDF attached' : 'No PDF'}
-                          {p.hasSampleAttached ? ' · Sample ✓' : ''}
-                        </p>
-                      </td>
-                      <td className="px-3 py-3">
-                        <span className={`inline-block border px-2 py-0.5 text-[10px] font-semibold capitalize ${STATUS_BADGES[wf] || STATUS_BADGES.draft}`}>
-                          {p.deletedAt ? 'deleted' : wf.replace('_', ' ')}
+                        <p className="text-[10px] text-[#64748B]">{p.hasPdfAttached ? 'PDF attached' : 'No PDF'}{p.hasSampleAttached ? ' · Sample ✓' : ''}</p>
+                      </div>
+                      <div className="col-span-2 lg:col-span-1">
+                        <p className="mb-1 text-[10px] font-medium text-[#64748B]">Status</p>
+                        <span className={`inline-block break-words border px-2 py-0.5 text-[10px] font-semibold capitalize ${STATUS_BADGES[wf] || STATUS_BADGES.draft}`}>
+                          {p.deletedAt ? 'In Trash' : wf.replaceAll('_', ' ')}
                         </span>
-                      </td>
-                      <td className="px-3 py-3 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {!p.deletedAt ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleAction(p, 'toggle-featured')}
-                                title="Toggle Featured"
-                                className={`p-1.5 cursor-pointer ${p.featured ? 'text-[#D4AF37]' : 'text-[#94A3B8] hover:text-[#D4AF37]'}`}
-                              >
-                                <Star className="h-3.5 w-3.5" fill={p.featured ? 'currentColor' : 'none'} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openEdit(p, 'general')}
-                                title="Edit Product"
-                                className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white cursor-pointer"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openEdit(p, 'files')}
-                                title="PDF & Sample Files"
-                                className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white cursor-pointer"
-                              >
-                                <FileText className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDuplicate(p)}
-                                title="Duplicate"
-                                className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white cursor-pointer"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
-                              {wf === 'draft' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleAction(p, 'submit-review')}
-                                  title="Submit for Verification"
-                                  className="p-1.5 text-[#8C6D14] hover:text-[#D4AF37] cursor-pointer"
-                                >
-                                  <Send className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              {wf === 'verified' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleAction(p, 'publish')}
-                                  title="Publish Live"
-                                  className="p-1.5 text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                                >
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              {p.status === 'published' && (
-                                <a
-                                  href={`/product/${p.slug}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title="View Live Page"
-                                  className="p-1.5 text-[#64748B] hover:text-[#0B132B] dark:hover:text-white"
-                                >
-                                  <Eye className="h-3.5 w-3.5" />
-                                </a>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleAction(p, 'archive')}
-                                title="Archive"
-                                className="p-1.5 text-[#64748B] hover:text-amber-700 cursor-pointer"
-                              >
-                                <Archive className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleAction(p, 'delete')}
-                                title="Move to Trash"
-                                className="p-1.5 text-rose-600 hover:text-rose-800 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleAction(p, 'restore')}
-                              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline cursor-pointer"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              <span>Restore</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {p.deletedAt ? (
+                        <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'restore')}
+                          className="inline-flex min-h-10 items-center gap-2 rounded border border-emerald-600/35 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950 cursor-pointer">
+                          <RotateCcw className="h-4 w-4" /> Restore
+                        </button>
+                      ) : (
+                        <>
+                          <button type="button" disabled={actionBusy} onClick={() => openEdit(p)}
+                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded bg-[#0B132B] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162440] disabled:opacity-50 dark:bg-[#D4AF37] dark:text-[#0B132B] sm:flex-none cursor-pointer">
+                            <Edit3 className="h-4 w-4" /> Edit
+                          </button>
+                          <button type="button" disabled={actionBusy} onClick={() => setDeleteTarget(p)}
+                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded border border-rose-600/40 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950 cursor-pointer sm:flex-none">
+                            <Trash2 className="h-4 w-4" /> Delete
+                          </button>
+                          <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
+                            <button type="button" disabled={actionBusy} onClick={() => openEdit(p, 'files')} className={secondary}>
+                              <FileText className="h-3.5 w-3.5" /> PDF &amp; Sample
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                            <button type="button" disabled={actionBusy} onClick={() => handleDuplicate(p)} className={secondary}>
+                              <Copy className="h-3.5 w-3.5" /> Duplicate
+                            </button>
+                            <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'toggle-featured')} className={secondary} aria-pressed={p.featured}>
+                              <Star className={`h-3.5 w-3.5 ${p.featured ? 'text-[#D4AF37]' : ''}`} fill={p.featured ? 'currentColor' : 'none'} /> {p.featured ? 'Featured' : 'Feature'}
+                            </button>
+                            {wf === 'draft' && (
+                              <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'submit-review')} className={secondary}>
+                                <Send className="h-3.5 w-3.5" /> Submit for Review
+                              </button>
+                            )}
+                            {wf === 'verified' && (
+                              <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'publish')} className={secondary}>
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Publish
+                              </button>
+                            )}
+                            {p.status === 'published' && (
+                              <a href={`/product/${p.slug}`} target="_blank" rel="noopener noreferrer" className={secondary}>
+                                <Eye className="h-3.5 w-3.5" /> View
+                              </a>
+                            )}
+                            <button type="button" disabled={actionBusy} onClick={() => handleAction(p, 'archive')} className={secondary}>
+                              <Archive className="h-3.5 w-3.5" /> Archive
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
 
@@ -1132,13 +1097,23 @@ export const AdminProductsManager: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 border-t border-[#0B132B]/10 pt-4 dark:border-white/10">
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#0B132B]/10 pt-4 dark:border-white/10">
+                {editing && (
+                  <button
+                    type="button"
+                    disabled={saving || uploading || actionBusy}
+                    onClick={() => setDeleteTarget(editing)}
+                    className="mr-auto inline-flex items-center gap-1.5 rounded border border-rose-600/40 px-3 py-2 font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950 cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" /> Delete Product
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setEditorOpen(false)}
                   className="border border-[#0B132B]/20 px-4 py-2 font-semibold dark:border-white/20 cursor-pointer"
                 >
-                  Close
+                  {editing ? 'Back to Products' : 'Close'}
                 </button>
                 <button
                   type="submit"
@@ -1150,6 +1125,28 @@ export const AdminProductsManager: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#071426]/80 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="delete-product-title" className="w-full max-w-md rounded-lg border border-rose-600/30 bg-white p-5 shadow-xl dark:bg-[#0E1833]">
+            <h3 id="delete-product-title" className="flex items-center gap-2 text-base font-bold">
+              <Trash2 className="h-5 w-5 text-rose-600" /> Delete product?
+            </h3>
+            <p className="mt-3 break-words text-sm font-semibold">{deleteTarget.title}</p>
+            <p className="mt-2 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+              This product will be moved to Trash and removed from the storefront. You can restore it as a draft from the Trash filter. Existing files and purchase records are retained.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button type="button" autoFocus disabled={actionBusy} onClick={() => setDeleteTarget(null)}
+                className="rounded border border-[#0B132B]/20 px-4 py-2 text-xs font-semibold disabled:opacity-50 dark:border-white/20 cursor-pointer">Cancel</button>
+              <button type="button" disabled={actionBusy} onClick={() => handleAction(deleteTarget, 'delete')}
+                className="inline-flex items-center gap-2 rounded bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50 cursor-pointer">
+                {actionBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Delete Product
+              </button>
+            </div>
           </div>
         </div>
       )}
