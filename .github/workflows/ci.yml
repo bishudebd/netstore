@@ -26,17 +26,20 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: bun install --frozen-lockfile
 
       - name: TypeScript check
-        run: npm run lint
+        run: bun run lint
 
       - name: Production Vite build
-        run: npm run build
+        run: bun run build
 
       - name: Verify Cloudflare Worker bundle
-        run: npm run cf:check
+        run: bun run cf:check
 
       - name: Secret exposure check
         run: |
@@ -47,4 +50,4 @@ jobs:
           echo "No hardcoded private keys or live tokens detected."
 
       - name: Dependency audit summary (informational)
-        run: npm audit --audit-level=high || true
+        run: bun audit --audit-level=high || true
