@@ -22,6 +22,18 @@
     "SUPABASE_PRIVATE_BUCKET": "paid-pdfs",
     "SUPABASE_PREVIEW_BUCKET": "sample-previews"
   },
+  // Branch previews use isolated demo/test settings, never production credentials.
+  "previews": {
+    "vars": {
+      "STORE_MODE": "demo",
+      "RAZORPAY_MODE": "test",
+      "SITE_URL": "https://preview.invalid",
+      "APP_URL": "https://preview.invalid",
+      "EMAIL_FROM": "NEToday Preview <preview@example.invalid>",
+      "SUPABASE_PRIVATE_BUCKET": "preview-paid-pdfs",
+      "SUPABASE_PREVIEW_BUCKET": "preview-sample-previews"
+    }
+  },
   // Uncomment after creating your private R2 bucket: `npx wrangler r2 bucket create netoday-private-pdfs`
   // "r2_buckets": [
   //   {
@@ -37,3 +49,4 @@
     ]
   }
 }
+
