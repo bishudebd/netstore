@@ -52,6 +52,7 @@ import {
   supabaseRpc,
   verifySupabaseUser,
 } from './supabase.ts';
+import { handleStoreAdmin } from './storeAdmin.ts';
 import type { Env, WorkerExecutionContext, WorkerScheduledController } from './types.ts';
 
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -270,6 +271,9 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
+  const adminResponse = await handleStoreAdmin(request, env, url, json);
+  if (adminResponse) return adminResponse;
+
   // Health & Diagnostics
   if (path === '/api/health' && method === 'GET') {
     let dbOk = false;
@@ -289,13 +293,6 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
 
   if (path === '/api/integrations/status' && method === 'GET') {
     return json(getDiagnostics(env));
-  }
-
-  // Auth identity verification
-  if (path === '/api/auth/me' && method === 'GET') {
-    const user = await verifySupabaseUser(request, env);
-    if (!user) return json({ ok: false, error: 'Unauthorized' }, 401);
-    return json({ ok: true, user });
   }
 
   // The production storefront must never simulate checkout or use the demo pricing table.
@@ -874,24 +871,6 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return json({ ok: true, [isPublish ? 'published' : 'draft']: nextConfig });
   }
 
-  if (path === '/api/admin/rbac/matrix' && method === 'GET') {
-    const user = await verifySupabaseUser(request, env);
-    if (!user || user.role !== 'super_admin') {
-      return json({ ok: false, error: 'Super Admin access required.' }, 403);
-    }
-    return json({ ok: true, permissions: ALL_PERMISSIONS, roleMatrix: DEFAULT_ROLE_MATRIX });
-  }
-
-  if (path === '/api/admin/security/logs' && method === 'GET') {
-    const user = await verifySupabaseUser(request, env);
-    if (!user || user.role !== 'super_admin') {
-      return json({ ok: false, error: 'Super Admin access required.' }, 403);
-    }
-    if (!isSupabaseConfigured(env)) return json({ ok: true, logs: [] });
-    const res = await supabaseRest<unknown[]>(env, 'security_login_logs?order=created_at.desc&limit=100');
-    return json({ ok: true, logs: res.ok && res.data ? res.data : [] });
-  }
-
   if (path === '/api/admin/mock-tests/import-csv' && method === 'POST') {
     const user = await verifySupabaseUser(request, env);
     if (!user || !isStaffRole(user.role)) {
@@ -1076,7 +1055,7 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return json({ ok: true, categories: (res.data || []).map((c) => ({
       id: c.id, name: c.name, slug: c.slug, description: c.description || '', order: Number(c.display_order || 0), status: 'active', parentId: c.parent_id ?? undefined,
     })) }, 200, {
-      'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
+      'Cache-Control': 'no-cache, must-revalidate',
     });
   }
 

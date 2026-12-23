@@ -38,8 +38,9 @@ const EMPTY_FORM: Partial<ExtendedCategoryRecord> = {
 };
 
 export const AdminCategoriesManager: React.FC = () => {
-  const { firebaseUser, notify } = useStore();
+  const { firebaseUser, notify, refreshSiteConfig } = useStore();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [categories, setCategories] = useState<ExtendedCategoryRecord[]>([]);
   const [editing, setEditing] = useState<ExtendedCategoryRecord | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -51,9 +52,13 @@ export const AdminCategoriesManager: React.FC = () => {
 
   const load = async () => {
     setLoading(true);
-    const res = await fetchAdminCategories(firebaseUser);
-    if (res.ok) setCategories(res.categories);
-    setLoading(false);
+    setLoadError('');
+    try {
+      const res = await fetchAdminCategories(firebaseUser);
+      if (res.ok) setCategories(res.categories);
+      else { setCategories([]); setLoadError(res.error || 'Unable to load categories. Check your assigned category permissions.'); }
+    } catch { setCategories([]); setLoadError('Could not connect to the category API.'); }
+    finally { setLoading(false); }
   };
 
   useEffect(() => {
@@ -84,6 +89,7 @@ export const AdminCategoriesManager: React.FC = () => {
     notify(editing ? 'Category updated.' : 'Category created.', 'success');
     setFormOpen(false);
     await load();
+    void refreshSiteConfig();
   };
 
   const handleAction = async (
@@ -97,6 +103,7 @@ export const AdminCategoriesManager: React.FC = () => {
     }
     notify(`Updated "${cat.name}".`, 'success');
     await load();
+    void refreshSiteConfig();
   };
 
   const moveItem = async (fromIdx: number, toIdx: number) => {
@@ -110,7 +117,8 @@ export const AdminCategoriesManager: React.FC = () => {
       return [...next.map((c, i) => ({ ...c, order: i + 1 })), ...hidden];
     });
     const res = await reorderAdminCategories(firebaseUser, reorderedIds);
-    if (res.ok) notify('Category order saved.', 'success');
+    if (res.ok) { notify('Category order saved.', 'success'); void refreshSiteConfig(); }
+    else { notify('Could not save category order.', 'error'); await load(); }
   };
 
   const visible = categories.filter((c) => (showDeleted ? Boolean(c.deletedAt) : !c.deletedAt));
@@ -124,6 +132,8 @@ export const AdminCategoriesManager: React.FC = () => {
       </div>
     );
   }
+
+  if (loadError) return <div className="border border-rose-200 bg-white p-5 text-sm text-rose-700 dark:bg-[#0E1833] dark:text-rose-300">{loadError} <button type="button" className="ml-2 underline" onClick={() => void load()}>Retry</button></div>;
 
   return (
     <div className="space-y-5">

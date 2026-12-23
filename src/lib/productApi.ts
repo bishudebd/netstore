@@ -353,14 +353,15 @@ export async function updateProductVerification(
 
 export async function fetchAdminCategories(
   user: User | null
-): Promise<{ ok: boolean; categories: ExtendedCategoryRecord[] }> {
+): Promise<{ ok: boolean; categories: ExtendedCategoryRecord[]; error?: string }> {
   const headers = await adminHeaders(user);
   const res = await fetch('/api/admin/categories', { headers });
   const data = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
     categories?: ExtendedCategoryRecord[];
+    error?: string;
   };
-  if (!res.ok || !data.ok) return { ok: false, categories: [] };
+  if (!res.ok || !data.ok) return { ok: false, categories: [], error: data.error || 'Could not load categories.' };
   return { ok: true, categories: data.categories || [] };
 }
 
