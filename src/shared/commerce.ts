@@ -4,6 +4,16 @@
  * Pure TypeScript — safe for Node.js, Cloudflare Workers, and React bundles.
  */
 
+/** Require an Indian mobile number, optionally prefixed with +91 or 91.
+ * Permit spaces/hyphens used by autofill; persist the normalized +91 number.
+ */
+export function normalizeCheckoutPhone(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 32) return null;
+  const compact = value.trim().replace(/[\s-]/g, '');
+  const match = /^(?:\+91|91)?([6-9]\d{9})$/.exec(compact);
+  return match ? '+91' + match[1] : null;
+}
+
 export type OrderStatus =
   | 'pending'
   | 'processing'
