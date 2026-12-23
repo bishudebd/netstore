@@ -37,6 +37,7 @@ export const AdminMediaLibrary: React.FC<{
     fetchCmsMedia(firebaseUser)
       .then((res) => {
         if (active && res.ok) setItems(res.items);
+        else if (active) notify(res.error || 'Could not load public images.', 'error');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -103,7 +104,7 @@ export const AdminMediaLibrary: React.FC<{
     }
     if (res.items) setItems(res.items);
     setDeleteConfirm(null);
-    notify('Image removed from Media Library.', 'success');
+    notify('Image removed from the picker; existing product links are preserved.', 'success');
   };
 
   const handleUpdateAlt = async (id: string, altText: string) => {
@@ -122,7 +123,7 @@ export const AdminMediaLibrary: React.FC<{
           <div>
             <h2 className="font-editorial text-lg font-semibold">Public Media Library</h2>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-              PNG, JPEG, WebP &amp; GIF images up to 5 MB (verified by file signature). Stored strictly separate from protected paid PDF files.
+              PNG, JPEG &amp; WebP images up to 5 MB (verified by file signature). Stored strictly separate from protected paid PDF files.
             </p>
           </div>
         </div>
@@ -147,7 +148,7 @@ export const AdminMediaLibrary: React.FC<{
           <input
             ref={fileRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp"
             onChange={handleFileChange}
             className="hidden"
           />
