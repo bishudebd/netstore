@@ -20,7 +20,7 @@ import {
   verifyCheckoutPayment,
   type ServerQuoteResponse,
 } from '../lib/commerceApi';
-import type { InvoiceRecord } from '../shared/commerce';
+import { normalizeCheckoutPhone, type InvoiceRecord } from '../shared/commerce';
 import { InvoiceModal } from '../components/InvoiceModal';
 
 export const CartPage: React.FC = () => {
@@ -256,8 +256,9 @@ export const CheckoutPage: React.FC = () => {
       notify('Please accept the Terms and Digital Delivery Policy.', 'error');
       return;
     }
-    if (phone.trim().length < 7) {
-      notify('Please enter a valid mobile number for digital receipt & recovery.', 'error');
+    const validPhone = normalizeCheckoutPhone(phone);
+    if (!validPhone) {
+      notify('Enter a valid 10-digit Indian mobile number. This is required.', 'error');
       return;
     }
     setProcessing(true);
@@ -267,7 +268,7 @@ export const CheckoutPage: React.FC = () => {
         couponCode: appliedCoupon || undefined,
         customerName: name.trim(),
         customerEmail: email.trim(),
-        customerPhone: phone.trim(),
+        customerPhone: validPhone,
         customerState: stateName.trim() || undefined,
         userId: session?.uid,
         isGuest: !session,
@@ -287,7 +288,7 @@ export const CheckoutPage: React.FC = () => {
           userId: session?.uid || `guest:${email.trim().toLowerCase()}`,
           userName: name.trim(),
           userEmail: email.trim().toLowerCase(),
-          userPhone: phone.trim(),
+          userPhone: validPhone,
           userState: stateName.trim() || undefined,
           items: toLegacyOrderItems(activeQuote),
           subtotalPaise: activeQuote.subtotalPaise,
@@ -334,7 +335,7 @@ export const CheckoutPage: React.FC = () => {
           prefill: {
             name: name.trim(),
             email: email.trim(),
-            contact: phone.trim(),
+            contact: validPhone,
           },
           theme: { color: '#0B132B' },
           handler: async (resp: {
@@ -354,7 +355,7 @@ export const CheckoutPage: React.FC = () => {
               userId: session?.uid || `guest:${email.trim().toLowerCase()}`,
               userName: name.trim(),
               userEmail: email.trim().toLowerCase(),
-              userPhone: phone.trim(),
+              userPhone: validPhone,
               userState: stateName.trim() || undefined,
               items: toLegacyOrderItems(activeQuote),
               couponCode: activeQuote.appliedCoupon,
@@ -401,7 +402,7 @@ export const CheckoutPage: React.FC = () => {
         userId: session?.uid || `guest:${email.trim().toLowerCase()}`,
         userName: name.trim(),
         userEmail: email.trim().toLowerCase(),
-        userPhone: phone.trim(),
+        userPhone: normalizeCheckoutPhone(phone) || phone.trim(),
         userState: stateName.trim() || undefined,
         items: toLegacyOrderItems(pendingDemoOrder.quote),
         couponCode: pendingDemoOrder.quote.appliedCoupon,
@@ -512,15 +513,21 @@ export const CheckoutPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                    Mobile number
+                    Mobile number <span className="text-rose-600">*</span> (required)
                   </label>
                   <input
+                    id="checkout-phone"
+                    name="customerPhone"
                     type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
                     required
-                    minLength={7}
+                    aria-required="true"
+                    maxLength={32}
+                    onBlur={() => { const normalized = normalizeCheckoutPhone(phone); if (normalized) setPhone(normalized); }}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+91 98620..."
+                    placeholder="10-digit mobile number"
                     className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
                   />
                 </div>
