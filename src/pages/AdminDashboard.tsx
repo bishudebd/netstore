@@ -67,6 +67,7 @@ import { AdminProductVerificationPanel } from '../components/AdminProductVerific
 import { AdminCustomersPanel } from '../components/AdminCustomersPanel';
 import { AdminSupportPanel } from '../components/AdminSupportPanel';
 import { AdminNotificationsPanel } from '../components/AdminNotificationsPanel';
+import { AdminVerificationCentre } from '../components/AdminVerificationCentre';
 import { fetchSecurityLogs, fetchVerifications } from '../lib/adminApi';
 import type { SecurityEventLog } from '../shared/siteBuilder';
 import {
@@ -1315,6 +1316,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {section === 'rbac' && <AdminRbacPanel />}
           {section === 'verifications' && (
             <div className="space-y-8">
+              <AdminVerificationCentre onQueueChanged={setPendingVerificationsCount} />
               <AdminProductVerificationPanel />
               <AdminVerificationPanel onQueueChanged={setPendingVerificationsCount} />
             </div>

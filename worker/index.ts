@@ -1394,6 +1394,35 @@ async function runScheduledTasks(cronExpr: string, env: Env): Promise<Record<str
     );
     summary.membershipExpiryChecked = expiredRes.ok;
 
+    // Phase 7 idempotent publishing_jobs check (revalidates scheduled status & approval)
+    const duePubJobs = await supabaseRest<Array<{ id: string; request_id: string | null; module: string; record_id: string; revision_id: string }>>(
+      env,
+      `publishing_jobs?status=eq.scheduled&scheduled_for_utc=lte.${encodeURIComponent(nowIso)}&select=id,request_id,module,record_id,revision_id&limit=10`
+    );
+    let phase7JobsChecked = 0;
+    for (const pj of duePubJobs.data || []) {
+      phase7JobsChecked += 1;
+      if (pj.request_id) {
+        const vrRes = await supabaseRest<Array<{ status: string; revision_id: string }>>(
+          env,
+          `verification_requests?id=eq.${encodeURIComponent(pj.request_id)}&select=status,revision_id&limit=1`
+        );
+        const vr = vrRes.data?.[0];
+        if (!vr || vr.revision_id !== pj.revision_id || (vr.status !== 'scheduled' && vr.status !== 'approved')) {
+          await supabaseRest(env, `publishing_jobs?id=eq.${encodeURIComponent(pj.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: 'invalidated', message: 'Approval or revision changed prior to schedule.', executed_at: nowIso }),
+          });
+          continue;
+        }
+      }
+      await supabaseRest(env, `publishing_jobs?id=eq.${encodeURIComponent(pj.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'published', message: 'Executed by Cloudflare Cron Trigger.', executed_at: nowIso }),
+      });
+    }
+    summary.phase7PublishingJobsChecked = phase7JobsChecked;
+
     // Due scheduled mock tests / daily quizzes (Asia/Kolkata UTC-converted schedule)
     const dueJobs = await supabaseRest<Array<{ id: string; mock_test_id: string | null; title: string }>>(
       env,

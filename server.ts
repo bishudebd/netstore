@@ -16,6 +16,7 @@ import { registerPhase3BinaryRoutes, registerPhase3Routes } from './src/server/p
 import { registerPhase4Routes } from './src/server/examRoutes.ts';
 import { registerPhase5RawWebhookRoute, registerPhase5Routes } from './src/server/commerceRoutes.ts';
 import { registerPhase6BinaryRoutes, registerPhase6Routes } from './src/server/customerRoutes.ts';
+import { registerPhase7Routes } from './src/server/verificationRoutes.ts';
 import {
   formatFileSize,
   hasPdfMagicBytes,
@@ -498,6 +499,13 @@ async function startServer() {
     checkRateLimit,
     getClientIp,
     maskEmail,
+  });
+
+  // Phase 7 Centralized Super Admin Verification Centre routes
+  registerPhase7Routes(app, {
+    requireAdminPdfAccess,
+    checkRateLimit,
+    getClientIp,
   });
 
   // ---------------------------------------------------------------------------
