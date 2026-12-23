@@ -8,6 +8,7 @@ import { StoreFooter } from './components/StoreFooter';
 import { CartDrawer } from './components/CartDrawer';
 import { ToastContainer } from './components/ToastContainer';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { MaintenanceBanner } from './components/MaintenanceBanner';
 import { RouteSkeleton } from './components/RouteSkeleton';
 import { SeoHead } from './components/SeoHead';
 import { HomePage } from './pages/HomePage';
@@ -318,6 +319,7 @@ const AppShell: React.FC = () => {
     <div className="flex min-h-screen flex-col bg-[#FAF9F6] text-[#0B132B] dark:bg-[#070D1F] dark:text-[#F4F2EC]">
       <SeoHead />
       <OfflineIndicator />
+      <MaintenanceBanner />
       <StorefrontOverlays />
       <StoreHeader />
       <main className="flex-1">
