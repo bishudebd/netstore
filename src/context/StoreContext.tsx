@@ -443,8 +443,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setFirebaseUser(user);
       if (user) {
         setDemoSession(null);
-        // Resolve RBAC role securely from email/Firestore roles collection
-        if (user.email === 'bishudeb@netoday.in' && user.emailVerified) {
+        // Production roles are resolved by the Worker using verified Firebase identity
+        // and the private Supabase staff directory. Never trust the client for grants.
+        setResolvedRole('customer');
+        if (IS_PRODUCTION_STORE) {
+          try {
+            const token = await user.getIdToken();
+            const res = await fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+            const data = await res.json() as { ok?: boolean; user?: { role?: UserRole } };
+            if (auth.currentUser?.uid === user.uid && res.ok && data.ok && data.user?.role) {
+              const role = data.user.role;
+              if (['super_admin','admin','product_editor','content_reviewer','marketing_manager','customer_support','finance_manager','customer'].includes(role)) setResolvedRole(role);
+            }
+          } catch { /* fail closed */ }
+        } else if (user.email === 'bishudeb@netoday.in' && user.emailVerified) {
           setResolvedRole('super_admin');
         } else {
           try {
