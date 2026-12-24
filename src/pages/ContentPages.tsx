@@ -4,9 +4,11 @@ import { useStore } from '../context/StoreContext';
 import { LEGAL_POLICIES, formatINR } from '../data/catalog';
 import type { TicketCategory } from '../types/store';
 import { AppLink } from '../components/AppLink';
+import { CmsCustomPage } from '../components/CmsCustomPage';
+import { POLICY_PATH_MAP } from '../shared/routes';
 import { NotFoundPage } from './NotFoundPage';
 
-export const HelpCentrePage: React.FC = () => {
+const HelpCentreOriginal: React.FC<{hideIntro?: boolean}> = ({hideIntro}) => {
   const { createSupportTicket, notify } = useStore();
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiReply, setAiReply] = useState<{ text: string; escalate: boolean } | null>(null);
@@ -60,7 +62,7 @@ export const HelpCentrePage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8 space-y-10">
-      <div className="border-b border-[#0B132B]/10 pb-6 dark:border-white/10">
+      {!hideIntro && <div className="border-b border-[#0B132B]/10 pb-6 dark:border-white/10">
         <p className="text-xs font-medium tracking-[0.12em] text-[#8C6D14] dark:text-[#D4AF37]">
           Reader Care
         </p>
@@ -70,7 +72,7 @@ export const HelpCentrePage: React.FC = () => {
         <p className="mt-2 text-sm text-[#64748B] dark:text-[#B0BBD0]">
           Ask a quick policy question or submit a support ticket for human review on payments, downloads, or refunds.
         </p>
-      </div>
+      </div>}
 
       <section className="border border-[#0B132B]/12 bg-white p-7 dark:border-white/12 dark:bg-[#0E1833]">
         <h2 className="font-editorial text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
@@ -174,7 +176,7 @@ export const HelpCentrePage: React.FC = () => {
   );
 };
 
-export const ContactPage: React.FC = () => {
+const ContactOriginal: React.FC = () => {
   const { settings } = useStore();
   return (
     <div className="mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 space-y-8">
@@ -214,7 +216,7 @@ export const ContactPage: React.FC = () => {
   );
 };
 
-export const AboutPage: React.FC = () => {
+const AboutOriginal: React.FC = () => {
   const { settings } = useStore();
   return (
     <div className="mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 space-y-6">
@@ -293,7 +295,7 @@ export const BlogPage: React.FC<{ slug?: string }> = ({ slug }) => {
   );
 };
 
-export const PolicyPage: React.FC<{
+const PolicyOriginal: React.FC<{
   type: keyof typeof LEGAL_POLICIES;
 }> = ({ type }) => {
   const policy = LEGAL_POLICIES[type];
@@ -392,3 +394,9 @@ export const OrderVerificationPage: React.FC = () => {
     </div>
   );
 };
+
+
+export const AboutPage: React.FC = () => <CmsCustomPage slug="about" fallback={<AboutOriginal />} />;
+export const ContactPage: React.FC = () => <CmsCustomPage slug="contact" fallback={<ContactOriginal />} />;
+export const HelpCentrePage: React.FC = () => <CmsCustomPage slug="help" fallback={<HelpCentreOriginal />} after={<HelpCentreOriginal hideIntro />} />;
+export const PolicyPage: React.FC<{type: keyof typeof LEGAL_POLICIES}> = ({type}) => <CmsCustomPage key={type} slug={POLICY_PATH_MAP[type].slice(1)} fallback={<PolicyOriginal type={type} />} />;
