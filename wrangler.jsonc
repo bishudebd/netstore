@@ -15,7 +15,7 @@
   },
   "vars": {
     "STORE_MODE": "live",
-    "RAZORPAY_MODE": "test",
+    "RAZORPAY_MODE": "live",
     "SITE_URL": "https://shop.netoday.in",
     "APP_URL": "https://shop.netoday.in",
     "EMAIL_FROM": "NEToday Store <info@netoday.in>",
