@@ -145,3 +145,86 @@ export function maskExternalPdfUrl(raw: string): string {
 }
 
 export const MAX_PDF_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+
+/** Link imports never store the source URL in the product or expose it to buyers.
+ * Trusted file providers may be fetched by the Worker; other hosts are fetched
+ * only by the admin's browser with CORS and no credentials.
+ */
+export type PdfImportProvider = 'drive' | 'dropbox' | 'netoday';
+export type PdfImportSource = { ok: true; url: string; fileName: string; provider: PdfImportProvider | null } | {ok:false; error:string};
+
+function publicImportUrl(raw: string): URL | null {
+  const valid = validateExternalPdfUrl(raw);
+  if (!valid.ok || !valid.normalizedUrl) return null;
+  const u = new URL(valid.normalizedUrl);
+  // Require a public DNS name; block IP literals and non-standard ports.
+  if (u.port || !u.hostname.includes('.') || /^[\d.]+$/.test(u.hostname) ||
+      u.hostname.includes(':') || u.hostname.endsWith('.') || u.hostname.endsWith('.test') ||
+      u.hostname.endsWith('.example') || u.hostname.endsWith('.invalid')) return null;
+  u.hash = '';
+  return u;
+}
+
+/** Allowlist every Worker fetch and redirect, independent of the input URL. */
+export function isTrustedPdfImportTarget(raw:string, provider:PdfImportProvider): boolean {
+  const u=publicImportUrl(raw);
+  if(!u)return false;
+  const h=u.hostname;
+  if(provider==='drive') return ['drive.google.com','drive.usercontent.google.com'].includes(h);
+  if(provider==='dropbox') return ['www.dropbox.com','dropbox.com','dl.dropbox.com','dl.dropboxusercontent.com'].includes(h) || h.endsWith('.dropboxusercontent.com');
+  return ['netoday.in','www.netoday.in'].includes(h) && /\.pdf$/i.test(u.pathname);
+}
+
+export function resolvePdfImportSource(raw:string):PdfImportSource {
+  const validated=validateExternalPdfUrl(raw);
+  const u=publicImportUrl(raw);
+  if(!u) return {ok:false,error:validated.error||'Use a public HTTPS PDF link without credentials or a custom port.'};
+  let provider:PdfImportProvider|null=null;
+  if(u.hostname==='drive.google.com'||u.hostname==='drive.usercontent.google.com'){
+    const id=u.pathname.match(/^\/file\/d\/([a-zA-Z0-9_-]+)(?:\/|$)/)?.[1] || u.searchParams.get('id');
+    if(!id||!/^[a-zA-Z0-9_-]{10,200}$/.test(id)) return {ok:false,error:'Use a Google Drive file sharing link for the PDF.'};
+    const direct=new URL('https://drive.usercontent.google.com/download');
+    direct.searchParams.set('id',id);direct.searchParams.set('export','download');
+    const resourceKey=u.searchParams.get('resourcekey');
+    if(resourceKey && /^[a-zA-Z0-9_-]{1,250}$/.test(resourceKey)) direct.searchParams.set('resourcekey',resourceKey);
+    return {ok:true,url:direct.toString(),fileName:'drive-document.pdf',provider:'drive'};
+  }
+  if(isTrustedPdfImportTarget(u.toString(),'dropbox')){
+    provider='dropbox';
+    if(['www.dropbox.com','dropbox.com'].includes(u.hostname)){
+      if(!/^\/(?:s\/|scl\/fi\/)/.test(u.pathname)) return {ok:false,error:'Use a Dropbox file sharing link, not a folder link.'};
+      u.searchParams.delete('raw');u.searchParams.set('dl','1');
+    }
+  }else if(isTrustedPdfImportTarget(u.toString(),'netoday')) provider='netoday';
+  return {ok:true,url:u.toString(),fileName:validated.suggestedFileName||'edition.pdf',provider};
+}
+
+export class PdfImportError extends Error {
+  constructor(message:string,public status:number=400){super(message);this.name='PdfImportError';}
+}
+
+/** Enforce the existing 25 MB limit even when Content-Length is missing. */
+export async function readVerifiedPdfBytes(response: Pick<Response,'body'|'headers'>):Promise<Uint8Array<ArrayBuffer>> {
+  const contentType=response.headers.get('Content-Type')||'';
+  if(/(?:text\/html|application\/json|text\/plain)/i.test(contentType)){
+    await response.body?.cancel().catch(()=>{});
+    throw new PdfImportError('This link returned a web page, not a PDF. Use a downloadable public PDF link.',415);
+  }
+  const length=Number(response.headers.get('Content-Length')||0);
+  if(length>MAX_PDF_UPLOAD_BYTES){await response.body?.cancel().catch(()=>{});throw new PdfImportError('PDF must be 25 MB or smaller.',413);}
+  if(!response.body)throw new PdfImportError('PDF file is empty.');
+  const reader=response.body.getReader(),chunks:Uint8Array[]=[];
+  let size=0;
+  try {
+    while(true){
+      const part=await reader.read();if(part.done)break;
+      size+=part.value.byteLength;
+      if(size>MAX_PDF_UPLOAD_BYTES){await reader.cancel().catch(()=>{});throw new PdfImportError('PDF must be 25 MB or smaller.',413);}
+      chunks.push(part.value);
+    }
+  } finally {reader.releaseLock();}
+  const bytes=new Uint8Array(size);let offset=0;
+  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+  if(!hasPdfMagicBytes(bytes))throw new PdfImportError('The source is not a valid PDF document.',415);
+  return bytes;
+}

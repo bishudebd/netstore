@@ -11,6 +11,7 @@ import {
   History,
   Image as ImageIcon,
   Loader2,
+  Link2,
   Plus,
   RotateCcw,
   Search,
@@ -33,6 +34,7 @@ import {
   rollbackProductVersion,
   saveAdminProduct,
   uploadProductPdfWithProgress,
+  importProductPdfFromLink,
 } from '../lib/productApi';
 import { requestAdminPdfPreviewUrl } from './AdminPdfSourcePanel';
 import { hasPdfMagicBytes, MAX_PDF_UPLOAD_BYTES } from '../shared/pdfSource';
@@ -130,6 +132,9 @@ export const AdminProductsManager: React.FC = () => {
   const [updateEligible, setUpdateEligible] = useState(true);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [pdfMode, setPdfMode] = useState<'file'|'link'>('file');
+  const [pdfUrl, setPdfUrl] = useState('');
+  const [pdfName, setPdfName] = useState('');
 
   const loadAll = async () => {
     setLoading(true);
@@ -187,6 +192,7 @@ export const AdminProductsManager: React.FC = () => {
     setTocInput('');
     setVersions([]);
     setEditorTab('general');
+    setPdfMode('file');setPdfUrl('');setPdfName('');setUploadVersion('1.0');
     setEditorOpen(true);
   };
 
@@ -195,7 +201,8 @@ export const AdminProductsManager: React.FC = () => {
     setForm({ ...prod });
     setTagsInput((prod.tags || []).join(', '));
     setTocInput((prod.tableOfContents || []).join('\n'));
-    setUploadVersion(prod.version || '1.0');
+    setUploadVersion(prod.hasPdfAttached ? '' : prod.version || '1.0');
+    setPdfMode('file');setPdfUrl('');setPdfName('');
     setChangeNotes('');
     setVersions([]);
     setEditorTab(initialTab);
@@ -243,46 +250,35 @@ export const AdminProductsManager: React.FC = () => {
     }
   };
 
-  const handlePdfUpload = async (file: File | null) => {
-    if (!file || !editing) {
-      if (!editing) notify('Save the product first before uploading PDF files.', 'info');
-      return;
-    }
-    if (file.size === 0 || file.size > MAX_PDF_UPLOAD_BYTES) {
-      notify('PDF file must be between 1 byte and 25 MB.', 'error');
-      return;
-    }
-    const head = await file.slice(0, 8).arrayBuffer();
-    if (!hasPdfMagicBytes(new Uint8Array(head))) {
-      notify('Selected file is not a valid PDF document.', 'error');
-      return;
+  const handlePdfAttachment = async (file?: File | null) => {
+    if(uploading||saving||actionBusy)return;
+    if(!editing){notify('Save the product first before attaching PDF files.','info');return;}
+    const link=pdfMode==='link';
+    if(link&&!pdfUrl.trim()){notify('Please paste a PDF link.','error');return;}
+    if(!link&&!file)return;
+    const version=uploadVersion.trim()||(uploadKind==='sample_pdf'||!editing.hasPdfAttached?editing.version||'1.0':'');
+    if(!version){notify('Enter a new version number for the replacement main PDF.','error');return;}
+    if(!link&&file){
+      if(file.size===0||file.size>MAX_PDF_UPLOAD_BYTES){notify('PDF file must be 25 MB or smaller.','error');return;}
+      if(!hasPdfMagicBytes(new Uint8Array(await file.slice(0,8).arrayBuffer()))){notify('Selected file is not a valid PDF document.','error');return;}
     }
     setUploading(true);
-    setUploadPct(0);
-    const res = await uploadProductPdfWithProgress(firebaseUser, editing.id, file, {
-      kind: uploadKind,
-      version: uploadVersion.trim() || editing.version || '1.0',
-      changeNotes,
-      updateEligible,
-      onProgress: (pct) => setUploadPct(pct),
-    });
-    setUploading(false);
-    setUploadPct(null);
-    if (!res.ok || !res.product) {
-      notify(res.error || 'Upload failed.', 'error');
-      return;
-    }
-    notify(
-      uploadKind === 'sample_pdf'
-        ? `Uploaded free sample (${res.file?.sizeLabel}).`
-        : `Uploaded v${uploadVersion} (${res.file?.sizeLabel}) — existing entitlements preserved.`,
-      'success'
-    );
-    setEditing(res.product);
-    setForm(res.product);
-    const vRes = await fetchProductVersions(firebaseUser, editing.id);
-    if (vRes.ok) setVersions(vRes.versions);
-    await Promise.all([loadAll(), refreshSiteConfig()]);
+    setUploadPct(link?null:0);
+    const opts={kind:uploadKind,version,changeNotes,updateEligible,onProgress:(pct:number)=>setUploadPct(pct)};
+    try{
+      const res=link?await importProductPdfFromLink(firebaseUser,editing.id,pdfUrl,pdfName,opts):
+        await uploadProductPdfWithProgress(firebaseUser,editing.id,file!,opts);
+      if(!res.ok||!res.product){notify(res.error||'PDF attachment failed.','error');return;}
+      notify(`${link?'Imported':'Uploaded'} ${uploadKind==='sample_pdf'?'free sample':'main PDF v'+version} (${res.file?.sizeLabel||'PDF'}). Product saved as draft; publish when ready.`,'success');
+      setEditing(res.product);
+      setForm(res.product);
+      setPdfUrl('');setPdfName('');
+      if(uploadKind==='main_pdf')setUploadVersion('');
+      const vRes=await fetchProductVersions(firebaseUser,editing.id);
+      if(vRes.ok)setVersions(vRes.versions);
+      await Promise.all([loadAll(),refreshSiteConfig()]);
+    }catch{notify('Could not confirm the PDF attachment. Refresh Products to check its status.','error');}
+    finally{setUploading(false);setUploadPct(null);}
   };
 
   const handleRollback = async (ver: ProductVersionRecord) => {
@@ -627,7 +623,7 @@ export const AdminProductsManager: React.FC = () => {
                   {editing ? `ID: ${editing.id} · v${editing.version}` : 'Save product details first to attach private PDFs and versions.'}
                 </p>
               </div>
-              <button type="button" onClick={() => setEditorOpen(false)} className="p-1.5 text-[#64748B] hover:text-[#0B132B] cursor-pointer">
+              <button type="button" disabled={uploading} onClick={() => setEditorOpen(false)} className="p-1.5 text-[#64748B] hover:text-[#0B132B] cursor-pointer">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -913,7 +909,7 @@ export const AdminProductsManager: React.FC = () => {
                 <div className="space-y-4">
                   {!editing ? (
                     <div className="border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-4">
-                      Save the product details first, then return to this tab to upload the private main PDF and free sample PDF.
+                      Save the product details first, then use Upload PDF or Paste PDF Link for the main PDF and free sample.
                     </div>
                   ) : (
                     <>
@@ -955,6 +951,7 @@ export const AdminProductsManager: React.FC = () => {
                             <label className="mb-1 block font-medium">File Slot</label>
                             <select
                               value={uploadKind}
+                              disabled={uploading}
                               onChange={(e) => setUploadKind(e.target.value as 'main_pdf' | 'sample_pdf')}
                               className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 dark:border-white/20 dark:bg-[#0E1833]"
                             >
@@ -966,8 +963,9 @@ export const AdminProductsManager: React.FC = () => {
                             <label className="mb-1 block font-medium">Version Number</label>
                             <input
                               value={uploadVersion}
+                              disabled={uploading}
                               onChange={(e) => setUploadVersion(e.target.value)}
-                              placeholder="1.1"
+                              placeholder={editing.hasPdfAttached?"Enter new version (e.g. 1.1)":"1.0"}
                               className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 font-mono dark:border-white/20 dark:bg-[#0E1833]"
                             />
                           </div>
@@ -990,20 +988,45 @@ export const AdminProductsManager: React.FC = () => {
                             </label>
                           </>
                         )}
-                        <label className="inline-flex items-center gap-2 bg-[#0B132B] px-4 py-2 font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer">
-                          <Upload className="h-3.5 w-3.5" />
-                          <span>{uploading ? `Uploading ${uploadPct ?? 0}%...` : 'Choose PDF (max 25 MB)'}</span>
-                          <input
-                            type="file"
-                            accept="application/pdf,.pdf"
-                            disabled={uploading}
-                            className="sr-only"
-                            onChange={(e) => {
-                              void handlePdfUpload(e.target.files?.[0] || null);
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
+                        <div className="flex flex-wrap gap-2" role="group" aria-label="PDF source">
+                          {([{id:'file',label:'Upload PDF',icon:Upload},{id:'link',label:'Paste PDF Link',icon:Link2}] as const).map(mode=>(
+                            <button key={mode.id} type="button" disabled={uploading} onClick={()=>setPdfMode(mode.id)}
+                              aria-pressed={pdfMode===mode.id}
+                              className={`inline-flex min-h-10 items-center gap-2 rounded border px-3 py-2 font-semibold disabled:opacity-50 ${pdfMode===mode.id?'border-[#D4AF37] bg-[#0B132B] text-white dark:bg-[#D4AF37] dark:text-[#0B132B]':'border-[#0B132B]/20 bg-white dark:border-white/20 dark:bg-[#0E1833]'}`}>
+                              <mode.icon className="h-4 w-4" />{mode.label}
+                            </button>
+                          ))}
+                        </div>
+                        {pdfMode==='file'?(
+                          <label className="inline-flex items-center gap-2 bg-[#0B132B] px-4 py-2 font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer">
+                            <Upload className="h-3.5 w-3.5" />
+                            <span>{uploading?`Uploading ${uploadPct??0}%...`:'Choose PDF (max 25 MB)'}</span>
+                            <input type="file" accept="application/pdf,.pdf" disabled={uploading} className="sr-only"
+                              onChange={e=>{void handlePdfAttachment(e.target.files?.[0]||null);e.target.value='';}} />
+                          </label>
+                        ):(
+                          <div className="space-y-3">
+                            <div>
+                              <label htmlFor="product-pdf-url" className="mb-1 block font-medium">PDF file link</label>
+                              <input id="product-pdf-url" type="text" inputMode="url" autoComplete="off" value={pdfUrl} disabled={uploading}
+                                onChange={e=>setPdfUrl(e.target.value)} placeholder="https://drive.google.com/file/d/…/view"
+                                className="w-full min-w-0 border border-[#0B132B]/20 bg-white px-3 py-2 dark:border-white/20 dark:bg-[#0E1833]" />
+                            </div>
+                            <div>
+                              <label htmlFor="product-pdf-name" className="mb-1 block font-medium">File name (optional)</label>
+                              <input id="product-pdf-name" type="text" value={pdfName} disabled={uploading} onChange={e=>setPdfName(e.target.value)}
+                                placeholder="study-guide.pdf" maxLength={120}
+                                className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 dark:border-white/20 dark:bg-[#0E1833]" />
+                            </div>
+                            <p className="text-xs text-[#64748B] dark:text-[#CBD5E1]">Google Drive and Dropbox shared PDF links work when publicly downloadable. Other direct HTTPS links must permit browser downloads. Maximum 25 MB. The imported copy is stored privately; the source link is not shown to customers.</p>
+                            <button type="button" disabled={uploading||!pdfUrl.trim()} onClick={()=>void handlePdfAttachment()}
+                              className="inline-flex min-h-10 items-center gap-2 bg-[#0B132B] px-4 py-2 font-semibold text-white disabled:opacity-50 dark:bg-[#D4AF37] dark:text-[#0B132B]">
+                              {uploading?<Loader2 className="h-4 w-4 animate-spin"/>:<Link2 className="h-4 w-4"/>}
+                              {uploading?'Importing PDF…':'Import & Attach PDF'}
+                            </button>
+                          </div>
+                        )}
+                        <p className="text-xs text-[#64748B]">Attaching a file saves this product as a draft. Select Publish when ready.</p>
                         {uploadPct !== null && (
                           <div className="h-2 w-full overflow-hidden bg-slate-200 dark:bg-slate-800">
                             <div className="h-full bg-[#D4AF37] transition-all" style={{ width: `${uploadPct}%` }} />
@@ -1128,6 +1151,7 @@ export const AdminProductsManager: React.FC = () => {
                 )}
                 <button
                   type="button"
+                  disabled={uploading}
                   onClick={() => setEditorOpen(false)}
                   className="border border-[#0B132B]/20 px-4 py-2 font-semibold dark:border-white/20 cursor-pointer"
                 >
