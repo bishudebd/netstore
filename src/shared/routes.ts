@@ -422,3 +422,12 @@ export function isRoutePublished(
   }
   return true;
 }
+
+/** CMS content can override informational routes, never store or authentication routes. */
+export function cmsSlugForRoute(route: AppRoute): string | null {
+  if (route.page === "about" || route.page === "contact" || route.page === "help") return route.page;
+  if (route.page === "policy") return POLICY_PATH_MAP[route.type].slice(1);
+  if (route.page === "cms-page") return route.slug;
+  if (route.page === "not-found" && /^\/[a-z0-9-]+$/i.test(route.path || "")) return route.path!.slice(1).toLowerCase();
+  return null;
+}

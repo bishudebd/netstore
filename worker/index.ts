@@ -53,6 +53,8 @@ import {
   supabaseRpc,
   verifySupabaseUser,
 } from './supabase.ts';
+import { loadPublishedCmsPage, listPublishedCmsSlugs } from './storeCms.ts';
+import { cmsSlugForRoute } from '../src/shared/routes.ts';
 import { handleStoreAdmin } from './storeAdmin.ts';
 import { handlePublicProduct } from './storeProducts.ts';
 import type { Env, WorkerExecutionContext, WorkerScheduledController } from './types.ts';
@@ -824,61 +826,6 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     );
   }
 
-  if (path === '/api/admin/site/config' && method === 'GET') {
-    const user = await verifySupabaseUser(request, env);
-    if (!user || !isStaffRole(user.role)) {
-      return json({ ok: false, error: 'Admin authentication required.' }, 403);
-    }
-    if (!isSupabaseConfigured(env)) {
-      return json({ ok: true, published: DEFAULT_SITE_CONFIG, draft: DEFAULT_SITE_CONFIG, revisions: [] });
-    }
-    const [pubRes, revRes] = await Promise.all([
-      supabaseRest<{ value: SiteConfig }[]>(env, 'public_settings?id=eq.site_builder_v1&select=value&limit=1'),
-      supabaseRest<unknown[]>(env, 'site_config_revisions?order=revision_number.desc&limit=20'),
-    ]);
-    const published = pubRes.ok && pubRes.data?.[0]?.value ? pubRes.data[0].value : DEFAULT_SITE_CONFIG;
-    return json({ ok: true, published, draft: published, revisions: revRes.ok && revRes.data ? revRes.data : [] });
-  }
-
-  if ((path === '/api/admin/site/draft' && method === 'PUT') || (path === '/api/admin/site/publish' && method === 'POST')) {
-    const user = await verifySupabaseUser(request, env);
-    const isPublish = path.endsWith('/publish');
-    if (!user || !isStaffRole(user.role) || (isPublish && !['super_admin', 'admin'].includes(user.role))) {
-      return json({ ok: false, error: 'Authorized admin role required.' }, 403);
-    }
-    const body = (await request.json().catch(() => null)) as { config?: unknown; label?: string } | null;
-    const validation = validateSiteConfig(body?.config ?? body);
-    if (!validation.ok) return json({ ok: false, error: validation.error }, 400);
-    if (!isSupabaseConfigured(env)) {
-      return json({ ok: false, error: 'Supabase PostgreSQL secrets are not configured on this Worker.' }, 503);
-    }
-    const now = new Date().toISOString();
-    const rev = (validation.config.revision || 1) + (isPublish ? 1 : 0);
-    const nextConfig: SiteConfig = { ...validation.config, revision: rev, updatedAt: now, updatedBy: user.email };
-
-    if (isPublish) {
-      await supabaseRest(env, 'public_settings', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({ id: 'site_builder_v1', value: nextConfig, updated_at: now }),
-      });
-    }
-    await supabaseRest(env, 'site_config_revisions', {
-      method: 'POST',
-      body: JSON.stringify({
-        id: `rev-${rev}-${Date.now()}`,
-        revision_number: rev,
-        status: isPublish ? 'published' : 'draft',
-        label: body?.label || (isPublish ? `Published v${rev}` : `Draft v${rev}`),
-        config: nextConfig,
-        created_by: user.id,
-        created_by_email: user.email,
-        published_at: isPublish ? now : null,
-      }),
-    });
-    return json({ ok: true, [isPublish ? 'published' : 'draft']: nextConfig });
-  }
-
   if (path === '/api/admin/mock-tests/import-csv' && method === 'POST') {
     const user = await verifySupabaseUser(request, env);
     if (!user || !isStaffRole(user.role)) {
@@ -1019,32 +966,10 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return json({ ok: true, menus: grouped }, 200, { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120' });
   }
 
-  const pubPageMatch = path.match(/^\/api\/site\/pages\/([^/]+)$/);
+  const pubPageMatch = path.match(/^\/api\/site\/pages\/([a-z0-9-]+)$/);
   if (pubPageMatch && method === 'GET') {
-    if (!isSupabaseConfigured(env)) return json({ ok: false, error: 'Page not found.' }, 404);
-    const slug = decodeURIComponent(pubPageMatch[1]).toLowerCase().replace(/[^a-z0-9-]/g, '');
-    const res = await supabaseRest<unknown[]>(
-      env,
-      `cms_pages?slug=eq.${encodeURIComponent(slug)}&status=eq.published&trashed_at=is.null&limit=1`
-    );
-    if (!res.ok || !res.data || res.data.length === 0) return json({ ok: false, error: 'Page not found.' }, 404);
-    return json({ ok: true, page: res.data[0] }, 200, { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120' });
-  }
-
-  if (path === '/api/admin/cms/pages' && method === 'GET') {
-    const user = await verifySupabaseUser(request, env);
-    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
-    if (!isSupabaseConfigured(env)) return json({ ok: true, pages: [] });
-    const res = await supabaseRest<unknown[]>(env, 'cms_pages?order=updated_at.desc');
-    return json({ ok: true, pages: res.ok && res.data ? res.data : [] });
-  }
-
-  if (path === '/api/admin/cms/history' && method === 'GET') {
-    const user = await verifySupabaseUser(request, env);
-    if (!user || !isStaffRole(user.role)) return json({ ok: false, error: 'Admin authentication required.' }, 403);
-    if (!isSupabaseConfigured(env)) return json({ ok: true, workflow: { status: 'published', version: 1 }, history: [] });
-    const res = await supabaseRest<unknown[]>(env, 'cms_publish_history?order=created_at.desc&limit=50');
-    return json({ ok: true, workflow: { status: 'published', version: 1 }, history: res.ok && res.data ? res.data : [] });
+    const page = await loadPublishedCmsPage(env,pubPageMatch[1]);
+    return page ? json({ok:true,page},200,{'Cache-Control':'no-store'}) : json({ok:false,error:'Page not found.'},404,{'Cache-Control':'no-store'});
   }
 
   if (path === '/api/admin/cms/media' && method === 'GET') {
@@ -1692,6 +1617,7 @@ export default {
         products: (catalog?.products ?? SEO_PRODUCTS).filter((p) => p.status === 'published').map((p) => ({ slug: p.slug, lastmod: p.lastUpdated })),
         categories: (catalog?.categories ?? SEO_CATEGORIES).filter((c) => c.status === 'active').map((c) => ({ slug: c.slug })),
         exams: (productionStore(env) ? [] : INITIAL_MOCK_TESTS).filter((t) => t.published).map((t) => ({ slug: t.slug, lastmod: t.updatedAt })),
+        cmsPages: kind==='pages' ? await listPublishedCmsSlugs(env) : [],
         posts: (catalog?.blogArticles ?? []).map((a) => ({ slug: a.slug, lastmod: a.publishedAt })),
       });
       return new Response(xml, {
@@ -1784,7 +1710,9 @@ export default {
     }
 
     const route = parsePathToRoute(url.pathname, url.search);
-    const { html, status } = renderSsrHtml(templateHtml, route, base, catalog);
+    const cmsSlug = cmsSlugForRoute(route);
+    const cmsPage = cmsSlug ? await loadPublishedCmsPage(env,cmsSlug) : null;
+    const { html, status } = renderSsrHtml(templateHtml, route, base, cmsPage ? {...catalog,cmsPage} : catalog);
 
     const headers = new Headers({
       'Content-Type': 'text/html; charset=utf-8',

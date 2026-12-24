@@ -8,6 +8,7 @@ import { validateCategoryPayload, wouldCreateCategoryCycle, type ExtendedCategor
 import { isSupabaseConfigured, supabaseRest, verifySupabaseUser, supabaseRpc } from './supabase.ts';
 import type { Env, AuthenticatedUser } from './types.ts';
 import { handleProductAdmin, productAdminRoute } from './storeProducts.ts';
+import { handleCmsAdmin, cmsAdminRoute } from './storeCms.ts';
 import { handleMediaAdmin, mediaAdminRoute } from './storeMedia.ts';
 
 const OWNER_EMAIL = 'bishudeb@netoday.in';
@@ -108,10 +109,12 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
   const me=path==='/api/auth/me'&&method==='GET';
   const productRoute=productAdminRoute(path);
   const mediaRoute=mediaAdminRoute(path);
-  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute) return null;
+  const cmsRoute=cmsAdminRoute(path);
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
+  if(cmsRoute) return actor.role==='super_admin'?handleCmsAdmin(request,env,url,json,actor.email):json({ok:false,error:'Super Admin access required.'},403);
   if (mediaRoute) return handleMediaAdmin(request,env,url,json,actor);
   if (productRoute) return handleProductAdmin(request,env,url,json,actor);
   if (me) return json({ok:true,user:{id:actor.id,email:actor.email,emailConfirmed:actor.emailConfirmed,role:actor.role,permissions:actor.permissions}});
