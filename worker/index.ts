@@ -56,6 +56,7 @@ import {
 import { loadPublishedCmsPage, listPublishedCmsSlugs } from './storeCms.ts';
 import { cmsSlugForRoute } from '../src/shared/routes.ts';
 import { handleStoreAdmin } from './storeAdmin.ts';
+import { handleProductionWebhook } from './paymentGateway.ts';
 import { handlePublicProduct } from './storeProducts.ts';
 import type { Env, WorkerExecutionContext, WorkerScheduledController } from './types.ts';
 
@@ -299,6 +300,11 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
 
   if (path === '/api/integrations/status' && method === 'GET') {
     return json(getDiagnostics(env));
+  }
+
+  // Separate merchant-wide live events from preview/demo webhook handling.
+  if (productionStore(env) && path === '/api/webhooks/razorpay' && method === 'POST') {
+    return handleProductionWebhook(request, env, json);
   }
 
   // The production storefront must never simulate checkout or use the demo pricing table.
