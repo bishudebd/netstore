@@ -3,6 +3,7 @@
  * Invoices, Guest Recovery, Orders, Reconciliation, Refunds, Coupons,
  * Webhooks, Fulfillment Retry Queue & Real Revenue Analytics.
  */
+import { auth } from './firebase';
 import type {
   CommerceOrder,
   CommerceOrderItem,
@@ -48,6 +49,10 @@ function adminHeaders(actorEmail?: string): Record<string, string> {
   };
 }
 
+async function paymentAdminHeaders(actorEmail?: string) {
+  const token=await auth.currentUser?.getIdToken().catch(()=>undefined);
+  return {...adminHeaders(actorEmail), ...(token?{Authorization:`Bearer ${token}`}:{})};
+}
 function customerHeaders(userId?: string, email?: string): Record<string, string> {
   return {
     'Content-Type': 'application/json',
@@ -210,7 +215,7 @@ export async function fetchAdminGatewaySettings(actorEmail?: string): Promise<{
   lastSuccessfulTransaction?: { orderId: string; amountPaise: number; paidAt?: string | null; mode: string } | null;
   recentNotifications?: NotificationRecord[];
 }> {
-  const res = await fetch('/api/admin/payments/settings', { headers: adminHeaders(actorEmail) });
+  const res = await fetch('/api/admin/payments/settings', { headers: await paymentAdminHeaders(actorEmail) });
   return readJson(res);
 }
 
@@ -235,7 +240,7 @@ export async function testAdminGatewayConnection(actorEmail?: string): Promise<{
 }> {
   const res = await fetch('/api/admin/payments/test-connection', {
     method: 'POST',
-    headers: adminHeaders(actorEmail),
+    headers: await paymentAdminHeaders(actorEmail),
   });
   return readJson(res);
 }
