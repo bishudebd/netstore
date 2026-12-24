@@ -15,7 +15,7 @@
     "lint": "tsc --noEmit",
     "cf:dev": "npx wrangler dev",
     "cf:build": "npm run build",
-    "cf:check": "esbuild worker/index.ts --bundle --platform=neutral --format=esm --outfile=/tmp/worker-check.mjs && rm -f /tmp/worker-check.mjs",
+    "cf:check": "esbuild worker/index.ts --bundle --platform=neutral --main-fields=module,main --format=esm --outfile=/tmp/worker-check.mjs && rm -f /tmp/worker-check.mjs",
     "cf:deploy": "npm run build && npx wrangler deploy",
     "cf:tail": "npx wrangler tail",
     "db:init": "node scripts/init-supabase.mjs"
