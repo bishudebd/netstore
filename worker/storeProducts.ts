@@ -1,6 +1,7 @@
 /** Durable product administration for the Cloudflare runtime. All writes and
  * private file operations are restricted to the verified store owner.
  */
+import { PDFDocument, PDFName } from 'pdf-lib';
 import { computeProductAnalytics, sanitizeSafeText, sanitizeProductSlug, validateProductPayload, type ExtendedProductRecord, type ProductVerificationChecklist, type VerificationWorkflowStatus, type DownloadAuditRecord } from '../src/shared/productCatalog.ts';
 import { formatFileSize, maskExternalPdfUrl, sanitizePdfFileName, validateExternalPdfUrl, resolvePdfImportSource, isTrustedPdfImportTarget, readVerifiedPdfBytes, PdfImportError } from '../src/shared/pdfSource.ts';
 import { createSignedDownloadUrl, isSupabaseConfigured, supabaseRest, supabaseRpc } from './supabase.ts';
@@ -342,6 +343,59 @@ export async function handleProductAdmin(request:Request,env:Env,url:URL,json:Js
   } catch(e) { console.error('Product admin operation failed',e instanceof Error?e.message:'Unknown error');return error(json,'Product service temporarily unavailable. Please retry.',503); }
 }
 
+/**
+ * Build a new document from the first original page only. Keep the page geometry,
+ * content and resources, but omit annotations, actions, attachment references,
+ * article threads, page metadata and other unrelated page dictionary entries.
+ * Never send the original on parsing/storage failure.
+ */
+export async function extractFirstPage(bytes:Uint8Array):Promise<Uint8Array<ArrayBuffer>> {
+  const source=await PDFDocument.load(bytes,{ignoreEncryption:false,updateMetadata:false});
+  if(source.getPageCount()<1)throw new Error('Empty PDF');
+  const page=source.getPage(0);
+  const keep=new Set(['Type','Parent','Resources','MediaBox','CropBox','BleedBox','TrimBox','ArtBox','Contents','Rotate','UserUnit','Group'].map(name=>PDFName.of(name).asString()));
+  for(const key of page.node.keys())if(!keep.has(key.asString()))page.node.delete(key);
+  const out=await PDFDocument.create();
+  const [first]=await out.copyPages(source,[0]);
+  out.addPage(first);
+  if(out.getPageCount()!==1)throw new Error('Invalid sample page count');
+  out.setTitle('NEToday Store — Original first page sample');
+  return new Uint8Array(await out.save({useObjectStreams:true}));
+}
+function sampleResponse(bytes:Uint8Array<ArrayBuffer>) {
+  return new Response(bytes,{headers:{'Content-Type':'application/pdf','Content-Disposition':'inline; filename="sample-page-1.pdf"','Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'}});
+}
+async function firstPageSample(env:Env,p:Row,f:Row,json:Json):Promise<Response>{
+  if(typeof f.storage_key!=='string'||!f.storage_key.startsWith('main_pdf/'+p.id+'/')||f.storage_key.split('/').some((v:string)=>!v||v==='.'||v==='..'))return error(json,'Original PDF is not available.',404);
+  const secret=env.SUPABASE_SERVICE_ROLE_KEY!;
+  const base=env.SUPABASE_URL!.replace(/\/$/,'')+'/storage/v1/object/';
+  const bucket=env.SUPABASE_PRIVATE_BUCKET||'paid-pdfs';
+  const headers={apikey:secret,Authorization:'Bearer '+secret};
+  const path=(key:string)=>pathId(bucket)+'/'+key.split('/').map(pathId).join('/');
+  // Cache only server-generated first-page documents in private storage, keyed
+  // by immutable main file identity, version and fingerprint. Replacements and
+  // rollbacks automatically resolve their own page. No manually uploaded sample
+  // or signed main-PDF link is ever returned to an anonymous visitor.
+  const identity=JSON.stringify([p.id,f.id,f.version,f.sha256,f.storage_key]);
+  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(identity)))).map(b=>b.toString(16).padStart(2,'0')).join('');
+  const cacheKey='first-page-v1/'+fingerprint+'.pdf';
+  const get=(key:string)=>fetch(base+'authenticated/'+path(key),{method:'GET',headers,redirect:'manual',signal:AbortSignal.timeout(20000)});
+  const cached=await get(cacheKey);
+  if(cached.ok){
+    const sample=await readVerifiedPdfBytes(cached);
+    return sampleResponse(sample);
+  }
+  await cached.body?.cancel().catch(()=>{});
+  const original=await get(f.storage_key);
+  if(!original.ok){await original.body?.cancel().catch(()=>{});return error(json,'Original PDF is unavailable for preview.',503);}
+  const source=await readVerifiedPdfBytes(original);
+  const sample=await extractFirstPage(source);
+  // Cache opportunistically; a failed cache write must not expose the original.
+  const stored=await fetch(base+path(cacheKey),{method:'POST',headers:{...headers,'Content-Type':'application/pdf','x-upsert':'false'},body:sample,redirect:'manual',signal:AbortSignal.timeout(15000)}).catch(()=>null);
+  await stored?.body?.cancel().catch(()=>{});
+  return sampleResponse(sample);
+}
+
 /** Public product detail/sample: only a verified published product may reveal a sample.
  * Main PDF and all private storage keys are excluded.
  */
@@ -354,8 +408,8 @@ export async function handlePublicProduct(request:Request,env:Env,url:URL,json:J
     const p=(await getRows(env,'products',filter+'=eq.'+pathId(m[1])+'&status=eq.published&verification_status=eq.published&deleted_at=is.null&visibility=eq.public&limit=1'))[0];
     if(!p)return error(json,'Product not found.',404);
     if(!m[2])return json({ok:true,product:asProduct(p)},200,{'Cache-Control':'no-cache'});
-    const f=(await fileRows(env,p.id)).find(f=>f.kind==='sample_pdf'&&f.is_active&&f.source_type==='upload');
-    if(!f)return error(json,'Free sample is not available.',404);
-    const loc=await signedFile(env,f);return loc?new Response(null,{status:302,headers:{Location:loc,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}}):error(json,'Sample temporarily unavailable.',502);
-  }catch{return error(json,'Catalogue temporarily unavailable.',503);}
+    const f=(await fileRows(env,p.id)).find(f=>f.kind==='main_pdf'&&f.is_active&&f.source_type==='upload'&&f.version===p.version);
+    if(!f)return error(json,'Original PDF is not yet available for preview.',404);
+    return await firstPageSample(env,p,f,json);
+  }catch{return error(json,m[2]?'First-page sample temporarily unavailable.':'Catalogue temporarily unavailable.',503);}
 }
