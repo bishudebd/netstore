@@ -67,7 +67,7 @@ export function renderSsrBodyContent(route: AppRoute, catalog?: SeoCatalogSource
 
   if (catalog?.cmsPage) {
     const p=catalog.cmsPage;
-    main = `<article style="max-width:55rem;margin:auto;padding:2rem 1.25rem"><h1>${escapeHtml(p.title)}</h1><p>${escapeHtml(p.summary)}</p>${p.sections.filter(s=>s.enabled!==false&&!s.deleted).map(s=>`<section><h2>${escapeHtml(s.title)}</h2><p style="white-space:pre-wrap">${escapeHtml(s.subtitle)}</p>${s.ctaLabel&&isSafeHrefOrUrl(s.ctaHref)?`<a href="${escapeHtml(s.ctaHref)}">${escapeHtml(s.ctaLabel)}</a>`:''}</section>`).join('')}</article>`;
+    main = `<article style="max-width:55rem;margin:auto;padding:2rem 1.25rem"><h1>${escapeHtml(p.title)}</h1><p>${escapeHtml(p.summary)}</p>${p.sections.filter(s=>s.enabled!==false&&!s.deleted).map(s=>`<section><h2>${escapeHtml(s.title)}</h2><p style="white-space:pre-wrap">${escapeHtml(s.subtitle)}</p>${s.ctaLabel&&s.ctaHref&&isSafeHrefOrUrl(s.ctaHref)?`<a href="${escapeHtml(s.ctaHref)}">${escapeHtml(s.ctaLabel)}</a>`:''}</section>`).join('')}</article>`;
   } else if (route.page === 'home') {
     const productLinks = products
       .map(
