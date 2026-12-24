@@ -53,6 +53,10 @@ async function paymentAdminHeaders(actorEmail?: string) {
   const token=await auth.currentUser?.getIdToken().catch(()=>undefined);
   return {...adminHeaders(actorEmail), ...(token?{Authorization:`Bearer ${token}`}:{})};
 }
+async function checkoutHeaders(): Promise<Record<string,string>> {
+  const token=await auth.currentUser?.getIdToken().catch(()=>undefined);
+  return {'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})};
+}
 function customerHeaders(userId?: string, email?: string): Record<string, string> {
   return {
     'Content-Type': 'application/json',
@@ -93,6 +97,7 @@ export async function createCheckoutOrder(payload: {
   userId?: string;
   isGuest?: boolean;
   idempotencyKey?: string;
+  expectedTotalPaise?: number;
   acceptedTerms: true;
 }): Promise<{
   ok: boolean;
@@ -112,7 +117,7 @@ export async function createCheckoutOrder(payload: {
 }> {
   const res = await fetch('/api/checkout/create-order', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await checkoutHeaders(),
     body: JSON.stringify(payload),
   });
   return readJson(res);
@@ -139,7 +144,7 @@ export async function verifyCheckoutPayment(payload: {
 }> {
   const res = await fetch('/api/checkout/verify-payment', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await checkoutHeaders(),
     body: JSON.stringify(payload),
   });
   return readJson(res);
@@ -176,7 +181,7 @@ export async function fetchOrderInvoice(
   orderId: string,
   opts?: { userId?: string; email?: string; isAdmin?: boolean }
 ): Promise<{ ok: boolean; error?: string; invoice?: InvoiceRecord; orderStatus?: string }> {
-  const headers = opts?.isAdmin ? adminHeaders(opts.email) : customerHeaders(opts?.userId, opts?.email);
+  const headers = opts?.isAdmin ? adminHeaders(opts.email) : {...customerHeaders(opts?.userId, opts?.email), ...await checkoutHeaders()};
   const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/invoice`, { headers });
   return readJson<{ invoice?: InvoiceRecord; orderStatus?: string }>(res);
 }
