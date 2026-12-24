@@ -5,6 +5,7 @@
  */
 import type { User } from './firebase';
 import { buildAdminPdfHeaders } from '../components/AdminPdfSourcePanel';
+import { resolvePdfImportSource, readVerifiedPdfBytes, sanitizePdfFileName, PdfImportError } from '../shared/pdfSource';
 import type {
   DownloadAuditRecord,
   ExtendedCategoryRecord,
@@ -267,6 +268,40 @@ export async function uploadProductPdfWithProgress(
     xhr.onerror = () => resolve({ ok: false, error: 'Network error uploading PDF.' });
     xhr.send(file);
   });
+}
+
+/** Import an external PDF as a private version, never as a raw delivery URL. */
+export async function importProductPdfFromLink(
+  user: User | null,
+  productId: string,
+  sourceUrl: string,
+  fileName: string,
+  opts: {kind:'main_pdf'|'sample_pdf';version:string;changeNotes?:string;updateEligible?:boolean;onProgress?:(percent:number)=>void}
+): Promise<{ok:boolean;file?:ProductFileRecord;product?:ExtendedProductRecord;error?:string}>{
+  const source=resolvePdfImportSource(sourceUrl);
+  if(!source.ok)return {ok:false,error:source.error};
+  const name=sanitizePdfFileName(fileName.trim()||source.fileName);
+  try{
+    if(source.provider){
+      const headers=await adminHeaders(user,{'Content-Type':'application/json'});
+      const qs=new URLSearchParams({kind:opts.kind,version:opts.version||'1.0',changeNotes:opts.changeNotes||'',updateEligible:String(opts.updateEligible!==false)});
+      const response=await fetch(`/api/admin/products/${encodeURIComponent(productId)}/files/import?${qs}`,{
+        method:'POST',headers,body:JSON.stringify({url:source.url,fileName:name})
+      });
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok||!data.ok)return {ok:false,error:data.error||'PDF link import failed.'};
+      return {ok:true,file:data.file,product:data.product};
+    }
+    // For arbitrary HTTPS hosts, only the admin browser can retrieve CORS-enabled
+    // content. No privileged Worker proxy, no credentials or referrer.
+    const remote=await fetch(source.url,{method:'GET',mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(30000)});
+    if(!remote.ok)return {ok:false,error:'File not accessible. Use a direct, public downloadable PDF link.'};
+    const bytes=await readVerifiedPdfBytes(remote);
+    const file=new File([bytes],name,{type:'application/pdf'});
+    return await uploadProductPdfWithProgress(user,productId,file,opts);
+  }catch(e){
+    return {ok:false,error:e instanceof PdfImportError?e.message:'Could not retrieve the PDF. Direct links must allow browser downloads (CORS); otherwise download the file and use Upload PDF.'};
+  }
 }
 
 export async function fetchProductVersions(
