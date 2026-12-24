@@ -399,8 +399,8 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
 
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-10 pb-24 sm:px-6 lg:px-8 lg:pb-12">
-      <nav aria-label="Breadcrumb" className="mb-8 flex flex-wrap items-center gap-2 text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8]">
+    <div className="mx-auto max-w-7xl px-4 pt-3 pb-24 sm:px-6 sm:pt-10 lg:px-8 lg:pb-12">
+      <nav aria-label="Breadcrumb" className="mb-3 flex flex-wrap items-center gap-2 text-xs sm:mb-8 sm:text-sm text-[#64748B] dark:text-[#94A3B8]">
         <AppLink
           to={{ page: 'home' }}
           className="flex items-center gap-1 transition-colors hover:text-[#0B132B] dark:hover:text-[#D4AF37]"
@@ -428,7 +428,7 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
         {/* Left: Sticky Cover Art */}
         <div className="lg:col-span-5">
-          <div className="lg:sticky lg:top-24 border border-[#0B132B]/10 bg-white p-5 dark:border-white/10 dark:bg-[#0E1833]">
+          <div className="lg:sticky lg:top-24 border border-[#0B132B]/10 bg-white px-5 py-3 sm:py-5 dark:border-white/10 dark:bg-[#0E1833]">
             <ProductCover
               product={product}
               priority
