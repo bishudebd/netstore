@@ -1,5 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStore } from '../context/StoreContext';
+import { cmsSlugForRoute } from '../shared/routes';
+import { fetchPublicCmsPage } from '../lib/adminApi';
+import type { CmsPageRecord } from '../shared/cmsBuilder';
 import { getRouteSeoMeta } from '../shared/seo';
 import type { SeoProduct, SeoCategory } from '../shared/seoCatalog';
 
@@ -20,7 +23,16 @@ function upsertMeta(attr: 'name' | 'property', key: string, content: string): vo
 export const SeoHead: React.FC = () => {
   const { route, products, categories, blogArticles } = useStore();
 
+  const slug = cmsSlugForRoute(route);
+  const [cms, setCms] = useState<{slug:string;page:CmsPageRecord|null}|null>(null);
   useEffect(() => {
+    let active=true;
+    if(slug) fetchPublicCmsPage(slug).then(page=>{if(active)setCms({slug,page});});
+    else setCms(null);
+    return ()=>{active=false;};
+  },[slug]);
+  useEffect(() => {
+    if (slug && cms?.slug !== slug) return;
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://store.netoday.in';
 
     const seoCategories: SeoCategory[] = categories.map((c) => ({
@@ -71,6 +83,7 @@ export const SeoHead: React.FC = () => {
       products: seoProducts,
       categories: seoCategories,
       blogArticles,
+      cmsPage:cms?.slug===slug ? cms?.page||undefined : undefined,
     });
 
     document.title = meta.title;
@@ -108,7 +121,7 @@ export const SeoHead: React.FC = () => {
       script.textContent = JSON.stringify(ld);
       document.head.appendChild(script);
     }
-  }, [route, products, categories, blogArticles]);
+  }, [route, products, categories, blogArticles, slug, cms]);
 
   return null;
 };

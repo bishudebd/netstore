@@ -6,13 +6,14 @@ import type { SiteSection } from '../shared/siteBuilder';
 import { CmsSectionRenderer } from './CmsSectionRenderer';
 import { NotFoundPage } from '../pages/NotFoundPage';
 
-export const CmsCustomPage: React.FC<{ slug: string }> = ({ slug }) => {
+export const CmsCustomPage: React.FC<{ slug: string; fallback?: React.ReactNode; after?: React.ReactNode }> = ({ slug, fallback, after }) => {
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState<CmsPageRecord | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setPage(null);
     fetchPublicCmsPage(slug)
       .then((result) => {
         if (active) setPage(result);
@@ -25,6 +26,7 @@ export const CmsCustomPage: React.FC<{ slug: string }> = ({ slug }) => {
     };
   }, [slug]);
 
+  if (loading && fallback) return <>{fallback}</>;
   if (loading) {
     return (
       <div className="flex min-h-[50vh] items-center justify-center gap-2 text-xs text-[#64748B]">
@@ -35,7 +37,7 @@ export const CmsCustomPage: React.FC<{ slug: string }> = ({ slug }) => {
   }
 
   if (!page) {
-    return <NotFoundPage path={`/${slug}`} />;
+    return <>{fallback || <NotFoundPage path={`/${slug}`} />}</>;
   }
 
   return (
@@ -52,11 +54,18 @@ export const CmsCustomPage: React.FC<{ slug: string }> = ({ slug }) => {
       </div>
       <div className="space-y-4">
         {page.sections
-          .filter((s) => s.enabled !== false)
+          .filter((s) => s.enabled !== false && !s.deleted)
           .map((section) => (
-            <CmsSectionRenderer key={section.id} section={section as SiteSection} />
+            section.type === 'text_block' ? (
+              <section key={section.id} className="mx-auto max-w-4xl px-4 py-5 sm:px-6">
+                <h2 className="font-editorial text-xl font-semibold">{section.title}</h2>
+                <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-[#64748B] dark:text-[#CBD5E1]">{section.subtitle}</p>
+                {section.ctaLabel && section.ctaHref && <a className="mt-4 inline-block font-semibold text-[#8C6D14] dark:text-[#D4AF37]" href={section.ctaHref}>{section.ctaLabel}</a>}
+              </section>
+            ) : <CmsSectionRenderer key={section.id} section={section as SiteSection} />
           ))}
       </div>
+      {after}
     </div>
   );
 };
