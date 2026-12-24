@@ -21,7 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { formatINR } from '../data/catalog';
 import {
   bulkAdminProductAction,
@@ -909,7 +909,7 @@ export const AdminProductsManager: React.FC = () => {
                 <div className="space-y-4">
                   {!editing ? (
                     <div className="border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-4">
-                      Save the product details first, then use Upload PDF or Paste PDF Link for the main PDF and free sample.
+                      Save the product details first, then use Upload PDF or Paste PDF Link. The live first-page sample is automatically derived from the main PDF.
                     </div>
                   ) : (
                     <>
@@ -929,9 +929,9 @@ export const AdminProductsManager: React.FC = () => {
                           </button>
                         </div>
                         <div className="border border-[#0B132B]/10 p-3 dark:border-white/10">
-                          <p className="font-semibold">Free Sample PDF</p>
+                          <p className="font-semibold">Free Sample PDF · Page 1</p>
                           <p className="mt-1 text-[#64748B]">
-                            {editing.hasSampleAttached ? `${editing.sampleFileName} · ${editing.sampleSizeLabel}` : 'Using auto-generated preview cover'}
+                            {IS_PRODUCTION_STORE ? (editing.hasPdfAttached ? 'Automatically generated from the current original PDF (one page only)' : 'Upload the main PDF to enable a first-page preview') : (editing.hasSampleAttached ? `${editing.sampleFileName} · ${editing.sampleSizeLabel}` : 'Sample not yet attached')}
                           </p>
                           <a
                             href={`/api/products/${encodeURIComponent(editing.id)}/sample`}
@@ -956,7 +956,7 @@ export const AdminProductsManager: React.FC = () => {
                               className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 dark:border-white/20 dark:bg-[#0E1833]"
                             >
                               <option value="main_pdf">Main Private Paid PDF (New Version)</option>
-                              <option value="sample_pdf">Public Free Sample PDF</option>
+                              {!IS_PRODUCTION_STORE && <option value="sample_pdf">Public Free Sample PDF</option>}
                             </select>
                           </div>
                           <div>

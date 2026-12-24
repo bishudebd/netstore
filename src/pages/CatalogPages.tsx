@@ -383,8 +383,7 @@ export const SearchResultsPage: React.FC<{ initialQuery: string }> = ({ initialQ
 };
 
 export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
-  const { products, categories, wishlist, toggleWishlist, addToCart, buyNow, notify } = useStore();
-  const [downloadingSample, setDownloadingSample] = useState(false);
+  const { products, categories, wishlist, toggleWishlist, addToCart, buyNow } = useStore();
 
   const product = products.find((p) => p.slug === slug && p.status === 'published');
   if (!product) {
@@ -398,24 +397,6 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
   const offPct = product.isFree ? 0 : discountPercent(product.regularPricePaise, product.discountedPricePaise);
   const related = products.filter((p) => p.status === 'published' && p.id !== product.id).slice(0, 3);
 
-  const handleSampleDownload = async () => {
-    setDownloadingSample(true);
-    try {
-      const sampleUrl = `/api/products/${encodeURIComponent(product.id)}/sample`;
-      const a = document.createElement('a');
-      a.href = sampleUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      notify('Free sample PDF preview opened.', 'success');
-    } catch {
-      notify('Could not open sample PDF preview.', 'error');
-    } finally {
-      setDownloadingSample(false);
-    }
-  };
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 pb-24 sm:px-6 lg:px-8 lg:pb-12">
@@ -510,15 +491,15 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
                 <ShoppingBag className="h-4 w-4" />
                 <span>{product.isFree ? 'Add to Bag' : 'Add to Cart'}</span>
               </button>
-              <button
-                type="button"
-                onClick={handleSampleDownload}
-                disabled={downloadingSample}
-                className="flex min-h-[46px] items-center justify-center gap-2 border border-[#0B132B]/25 px-5 py-3 text-sm font-semibold text-[#0B132B] transition-colors hover:border-[#D4AF37] disabled:opacity-60 dark:border-white/25 dark:text-[#FAF9F6]"
+              <a
+                href={`/api/products/${encodeURIComponent(product.id)}/sample`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[46px] items-center justify-center gap-2 border border-[#0B132B]/25 px-5 py-3 text-sm font-semibold text-[#0B132B] transition-colors hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
               >
                 <Download className="h-4 w-4" />
-                <span>{downloadingSample ? 'Preparing...' : 'Sample PDF'}</span>
-              </button>
+                <span>Sample PDF (1 page)</span>
+              </a>
               <button
                 type="button"
                 onClick={() => toggleWishlist(product.id)}
@@ -535,7 +516,7 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
 
             <div className="flex items-start gap-2.5 border-t border-[#0B132B]/8 pt-4 text-xs text-[#64748B] dark:border-white/10 dark:text-[#94A3B8]">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#059669] dark:text-emerald-400" />
-              <span>{product.samplePreviewNote}</span>
+              <span>Preview the original first page for free. {product.isFree ? 'Get the free PDF to access all pages.' : 'Purchase this edition to unlock the complete PDF in your library.'}</span>
             </div>
           </div>
 
