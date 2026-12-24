@@ -509,6 +509,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return IS_PRODUCTION_STORE ? null : demoSession;
   }, [firebaseUser, resolvedRole, demoSession]);
 
+  // A live account's library is loaded from verified server records, never browser-generated entitlements.
+  const refreshPurchases = useCallback(async () => {
+    if (!IS_PRODUCTION_STORE || !auth.currentUser?.emailVerified) return;
+    const u=auth.currentUser;
+    try {
+      const token=await u.getIdToken();
+      const response=await fetch('/api/checkout/purchases',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+      const payload=await response.json() as {ok?:boolean;orders?:Order[];entitlements?:Entitlement[]};
+      if(response.ok&&payload.ok&&auth.currentUser?.uid===u.uid){
+        setOrders(payload.orders||[]);setEntitlements(payload.entitlements||[]);
+      }
+    } catch { /* leave prior verified data visible */ }
+  }, []);
+  useEffect(()=>{
+    if(!IS_PRODUCTION_STORE)return;
+    setOrders([]);setEntitlements([]);
+    void refreshPurchases();
+  },[session?.uid,session?.emailVerified,refreshPurchases]);
+  useEffect(()=>{
+    if(IS_PRODUCTION_STORE&&(route.page==='dashboard'||route.page==='payment-status')) void refreshPurchases();
+  },[route,refreshPurchases]);
+
   const appendAuditLog = useCallback(
     (action: string, target: string, details: string) => {
       setAuditLogs((prev) => [
@@ -714,6 +736,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Order & Entitlement Creation
   const recordCompletedOrder = useCallback(
     (order: Order) => {
+      if (IS_PRODUCTION_STORE) { void refreshPurchases(); return; }
       setOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
 
       if (order.paymentStatus === 'captured') {
@@ -770,7 +793,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ]);
       }
     },
-    [products, settings.defaultDownloadLimit]
+    [products, settings.defaultDownloadLimit, refreshPurchases]
   );
 
   // Request short-lived signed URL from Express server & trigger real PDF download
@@ -795,10 +818,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       try {
+        const token=IS_PRODUCTION_STORE?await auth.currentUser?.getIdToken():undefined;
         const res = await fetch('/api/downloads/request-token', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(token?{Authorization:'Bearer '+token}:{}) },
           body: JSON.stringify({
+            entitlementId: entitlement.id,
             productId: entitlement.productId,
             orderId: entitlement.orderId,
             buyerEmail: session.email,
