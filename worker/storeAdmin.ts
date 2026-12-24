@@ -7,6 +7,7 @@ import { ALL_PERMISSIONS, DEFAULT_ROLE_MATRIX, type PermissionKey, type RoleMatr
 import { validateCategoryPayload, wouldCreateCategoryCycle, type ExtendedCategoryRecord } from '../src/shared/productCatalog.ts';
 import { isSupabaseConfigured, supabaseRest, verifySupabaseUser, supabaseRpc } from './supabase.ts';
 import type { Env, AuthenticatedUser } from './types.ts';
+import { gatewaySettings, testLiveGateway } from './paymentGateway.ts';
 import { handleProductAdmin, productAdminRoute } from './storeProducts.ts';
 import { handleCmsAdmin, cmsAdminRoute } from './storeCms.ts';
 import { handleMediaAdmin, mediaAdminRoute } from './storeMedia.ts';
@@ -107,13 +108,21 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
   const categoryRoute=path==='/api/admin/categories'||path.startsWith('/api/admin/categories/');
   const staffRoute=path==='/api/admin/staff'||path==='/api/admin/rbac/matrix'||path==='/api/admin/security/logs';
   const me=path==='/api/auth/me'&&method==='GET';
+  const gatewayRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/payments/settings'||path==='/api/admin/payments/test-connection');
   const productRoute=productAdminRoute(path);
   const mediaRoute=mediaAdminRoute(path);
   const cmsRoute=cmsAdminRoute(path);
-  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute) return null;
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
+  if(gatewayRoute){
+    if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403);
+    if(path.endsWith('/test-connection')&&method==='POST')return testLiveGateway(env,json);
+    if(path.endsWith('/settings')&&method==='GET')return json(gatewaySettings(env));
+    return json({ok:false,error:'Live checkout remains disabled pending end-to-end payment and PDF delivery verification.'},409);
+  }
+
   if(cmsRoute) return actor.role==='super_admin'?handleCmsAdmin(request,env,url,json,actor.email):json({ok:false,error:'Super Admin access required.'},403);
   if (mediaRoute) return handleMediaAdmin(request,env,url,json,actor);
   if (productRoute) return handleProductAdmin(request,env,url,json,actor);
