@@ -2,7 +2,7 @@
  * private file operations are restricted to the verified store owner.
  */
 import { computeProductAnalytics, sanitizeSafeText, sanitizeProductSlug, validateProductPayload, type ExtendedProductRecord, type ProductVerificationChecklist, type VerificationWorkflowStatus, type DownloadAuditRecord } from '../src/shared/productCatalog.ts';
-import { formatFileSize, hasPdfMagicBytes, maskExternalPdfUrl, MAX_PDF_UPLOAD_BYTES, sanitizePdfFileName, validateExternalPdfUrl } from '../src/shared/pdfSource.ts';
+import { formatFileSize, maskExternalPdfUrl, sanitizePdfFileName, validateExternalPdfUrl, resolvePdfImportSource, isTrustedPdfImportTarget, readVerifiedPdfBytes, PdfImportError } from '../src/shared/pdfSource.ts';
 import { createSignedDownloadUrl, isSupabaseConfigured, supabaseRest, supabaseRpc } from './supabase.ts';
 import type { Env, AuthenticatedUser } from './types.ts';
 
@@ -176,43 +176,62 @@ async function upload(env:Env,request:Request,url:URL,p:Row,actor:AuthenticatedU
   const kind=legacy?'main_pdf':url.searchParams.get('kind');
   if(kind!=='main_pdf'&&kind!=='sample_pdf')return error(json,'Select main or sample PDF.');
   const body=external?await bodyOf(request):null;
-  const fileName=sanitizePdfFileName(external?String(body?.fileName||'edition.pdf'):url.searchParams.get('fileName')||request.headers.get('X-File-Name')||'edition.pdf');
+  const source=external?resolvePdfImportSource(typeof body?.url==='string'?body.url:''):null;
+  if(source&&!source.ok)return error(json,source.error);
+  if(source?.ok&&!source.provider)return error(json,'This host must allow browser PDF import. Use the Product editor Paste PDF Link option or upload the downloaded file.');
+  const fileName=sanitizePdfFileName(external&&source?.ok?(typeof body?.fileName==='string'&&body.fileName.trim()?body.fileName:source.fileName):url.searchParams.get('fileName')||request.headers.get('X-File-Name')||'edition.pdf');
   const version=legacy ? (await versionsRows(env,p.id)).some(v=>v.version===p.version)?'v-'+Date.now():p.version : (url.searchParams.get('version')||p.version||'1.0').trim();
   if(!/^[a-zA-Z0-9._-]{1,30}$/.test(version))return error(json,'Enter a valid version (letters, digits, dots or hyphens).');
   if(kind==='main_pdf'&&(await versionsRows(env,p.id)).some(v=>v.version===version))return error(json,'This PDF version exists. Enter a new version.',409);
   const id='file-'+crypto.randomUUID(), bucket=env.SUPABASE_PRIVATE_BUCKET||'paid-pdfs';
   const key=kind+'/'+p.id+'/'+id+'/'+fileName;
-  let size=0,sha256:string|undefined,externalUrl:string|undefined;
-  if(external){
-    const check=validateExternalPdfUrl(typeof body?.url==='string'?body.url:'');
-    if(!check.ok||!check.normalizedUrl)return error(json,check.error||'Use a valid HTTPS PDF URL.');
-    externalUrl=check.normalizedUrl;
-  }else{
-    if(!request.headers.get('Content-Type')?.startsWith('application/pdf'))return error(json,'Select a valid PDF file.',415);
-    const length=Number(request.headers.get('Content-Length')||0);
-    if(length>MAX_PDF_UPLOAD_BYTES)return error(json,'PDF must be 25 MB or smaller.',413);
-    // Stream into capped storage rather than accepting an unbounded request body.
-    if(!request.body)return error(json,'PDF file is empty.');
-    const reader=request.body.getReader(), chunks:Uint8Array[]=[];
-    while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>MAX_PDF_UPLOAD_BYTES){await reader.cancel();return error(json,'PDF must be 25 MB or smaller.',413);}chunks.push(part.value);}
-    const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.byteLength;}
-    if(!hasPdfMagicBytes(bytes))return error(json,'Invalid PDF signature.',415);
-    sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(b=>b.toString(16).padStart(2,'0')).join('');
-    const sb=env.SUPABASE_URL!.replace(/\/$/,''),secret=env.SUPABASE_SERVICE_ROLE_KEY!;
-    const response=await fetch(sb+'/storage/v1/object/'+pathId(bucket)+'/'+key.split('/').map(pathId).join('/'),{method:'POST',
-      headers:{apikey:secret,Authorization:'Bearer '+secret,'Content-Type':'application/pdf','x-upsert':'false'},body:bytes});
-    if(!response.ok)return error(json,'Private PDF upload failed. Please try again.',502);
+  let bytes:Uint8Array<ArrayBuffer>;
+  try {
+    if(source?.ok&&source.provider){
+      // Never forward auth headers, cookies or storage credentials to a source.
+      // Recheck the same provider on every redirect to avoid arbitrary Worker fetches.
+      const signal=AbortSignal.timeout(30000);
+      let target=source.url;
+      let fetched:Response|null=null;
+      for(let hop=0;hop<=4;hop++){
+        if(!isTrustedPdfImportTarget(target,source.provider))throw new PdfImportError('Source redirected to an unsupported host. Use a direct PDF link or upload the file.');
+        const remote=await fetch(target,{method:'GET',redirect:'manual',credentials:'omit',headers:{Accept:'application/pdf, application/octet-stream'},signal});
+        if([301,302,303,307,308].includes(remote.status)){
+          const location=remote.headers.get('Location');
+          await remote.body?.cancel().catch(()=>{});
+          if(!location||hop===4)throw new PdfImportError('Too many source redirects. Use a direct PDF link.');
+          target=new URL(location,target).toString();continue;
+        }
+        if(!remote.ok){await remote.body?.cancel().catch(()=>{});throw new PdfImportError('Could not download the PDF. Check that the file is publicly downloadable.',422);}
+        fetched=remote;break;
+      }
+      if(!fetched)throw new PdfImportError('Could not download the PDF.');
+      bytes=await readVerifiedPdfBytes(fetched);
+    }else{
+      if(!request.headers.get('Content-Type')?.startsWith('application/pdf'))return error(json,'Select a valid PDF file.',415);
+      bytes=await readVerifiedPdfBytes(request);
+    }
+  }catch(e){
+    if(e instanceof PdfImportError)return error(json,e.message,e.status);
+    return error(json,external?'PDF link could not be downloaded. Check the file sharing permissions or upload the file.':'PDF transfer failed. Please retry.',422);
   }
-  const f={id,kind,source_type:external?'url':'upload',file_name:fileName,storage_key:key,external_url:externalUrl??null,size_bytes:size,sha256:sha256??null,version,uploaded_by:actor.email,size_label:formatFileSize(size)};
+  const size=bytes.byteLength;
+  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(b=>b.toString(16).padStart(2,'0')).join('');
+  const sb=env.SUPABASE_URL!.replace(/\/$/,''),secret=env.SUPABASE_SERVICE_ROLE_KEY!;
+  const response=await fetch(sb+'/storage/v1/object/'+pathId(bucket)+'/'+key.split('/').map(pathId).join('/'),{method:'POST',
+    headers:{apikey:secret,Authorization:'Bearer '+secret,'Content-Type':'application/pdf','x-upsert':'false'},body:bytes});
+  if(!response.ok)return error(json,'Private PDF upload failed. Please try again.',502);
+  // Register only the private copy; no source link is persisted or returned.
+  const f={id,kind,source_type:'upload',file_name:fileName,storage_key:key,external_url:null,size_bytes:size,sha256,version,uploaded_by:actor.email,size_label:formatFileSize(size)};
   const registered=await supabaseRpc<{product:Row;file:Row}>(env,'store_attach_product_pdf',{
-    p_id:p.id,p_file:f,p_notes:sanitizeSafeText(url.searchParams.get('changeNotes'),1000),p_update:url.searchParams.get('updateEligible')!=='false',p_bucket:external?'external-link':bucket
+    p_id:p.id,p_file:f,p_notes:sanitizeSafeText(url.searchParams.get('changeNotes'),1000),p_update:url.searchParams.get('updateEligible')!=='false',p_bucket:bucket
   });
   if(!registered.ok||!registered.data){
     // A failed registration never reports success; leave the uniquely named private
     // object intact if the database outcome is uncertain to prevent deleting a committed file.
     return dbError(json,registered,'PDF registration failed. The product is unchanged; retry with a new version.');
   }
-  await audit(env,actor,'PRODUCT_PDF_ATTACHED',p.id,fileName);
+  await audit(env,actor,external?'PRODUCT_PDF_LINK_IMPORTED':'PRODUCT_PDF_ATTACHED',p.id,fileName);
   return json({ok:true,file:asFile(registered.data.file),pdf:summary(registered.data.file),product:await decorated(env,registered.data.product)});
 }
 export async function handleProductAdmin(request:Request,env:Env,url:URL,json:Json,actor:AuthenticatedUser):Promise<Response> {
@@ -290,6 +309,7 @@ export async function handleProductAdmin(request:Request,env:Env,url:URL,json:Js
       return json({ok:true,product:await decorated(env,r.data)});
     }
     if(suffix==='files/upload'&&method==='POST')return await upload(env,request,url,p,actor,json);
+    if(suffix==='files/import'&&method==='POST')return await upload(env,request,url,p,actor,json,false,true);
     if(suffix==='pdf-upload'&&method==='POST')return await upload(env,request,url,p,actor,json,true);
     if(suffix==='pdf-url'&&method==='POST')return await upload(env,request,url,p,actor,json,true,true);
     if(suffix==='pdf'&&method==='DELETE'){
