@@ -13,7 +13,7 @@ const orderId = (v: unknown): v is string => typeof v === 'string' && /^order_[A
 export function liveKeysConfigured(env: Env) {
   return env.RAZORPAY_MODE === 'live' && /^rzp_live_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID||'') && Boolean(env.RAZORPAY_KEY_SECRET);
 }
-async function razorpayGet(env: Env, path: string) {
+export async function razorpayGet(env: Env, path: string) {
   if (!liveKeysConfigured(env)) return null;
   try {
     return await fetch('https://api.razorpay.com/v1/'+path,{
@@ -41,12 +41,12 @@ export async function testLiveGateway(env: Env, json: Json) {
     return json({ok:false,configured,mode:'live',error},502);
   }
   await response.body?.cancel().catch(()=>{});
-  return json({ok:true,configured,mode:'live',message:'Live Razorpay API authentication succeeded. No money was moved. Public checkout stays disabled until payment and delivery testing is complete.'});
+  return json({ok:true,configured,mode:'live',message:'Live Razorpay API authentication succeeded. No money was moved. Live checkout uses server-verified prices and captured payment checks.'});
 }
 export function gatewaySettings(env: Env) {
   return {
     ok:true,
-    settings:{enabled:false,mode:'live',merchantDisplayName:'NEToday Store',merchantSupportEmail:'info@netoday.in',merchantGstin:'',gstEnabled:false,gstRatePercent:0,revokeAccessOnRefund:true},
+    settings:{enabled:liveKeysConfigured(env)&&isSupabaseConfigured(env)&&Boolean(env.RAZORPAY_WEBHOOK_SECRET),mode:'live',merchantDisplayName:'NEToday Store',merchantSupportEmail:'info@netoday.in',merchantGstin:'',gstEnabled:false,gstRatePercent:0,revokeAccessOnRefund:true},
     secretsStatus:{publicKeyId:env.RAZORPAY_KEY_ID ? env.RAZORPAY_KEY_ID.slice(0,9)+'••••'+env.RAZORPAY_KEY_ID.slice(-4) : '',
       keyIdConfigured:Boolean(env.RAZORPAY_KEY_ID),keySecretConfigured:Boolean(env.RAZORPAY_KEY_SECRET),webhookSecretConfigured:Boolean(env.RAZORPAY_WEBHOOK_SECRET),
       envMode:'live',webhookUrl:'https://shop.netoday.in/api/webhooks/razorpay',manualSetupCommands:[]},
