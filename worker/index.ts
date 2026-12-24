@@ -57,6 +57,7 @@ import { loadPublishedCmsPage, listPublishedCmsSlugs } from './storeCms.ts';
 import { cmsSlugForRoute } from '../src/shared/routes.ts';
 import { handleStoreAdmin } from './storeAdmin.ts';
 import { handleProductionWebhook } from './paymentGateway.ts';
+import { handleLiveCheckout, liveCheckoutConfigured } from './storeCheckout.ts';
 import { handlePublicProduct } from './storeProducts.ts';
 import type { Env, WorkerExecutionContext, WorkerScheduledController } from './types.ts';
 
@@ -96,14 +97,12 @@ function getDiagnostics(env: Env) {
   }
   if (!env.GEMINI_API_KEY) errors.push('GEMINI_API_KEY secret is not set (AI Studio & Support).');
   if (!env.CRON_SECRET) errors.push('CRON_SECRET secret is not set (protects manual cron triggers).');
-  if (storeMode === 'live') {
-    errors.push('Storefront is live; checkout is disabled until payment and fulfillment integration is verified.');
-  }
+  if (storeMode === 'live' && !liveCheckoutConfigured(env)) errors.push('Live checkout credentials or database are unavailable.');
 
   return {
     runtime: 'cloudflare-workers',
     storeMode,
-    checkoutEnabled: !productionStore(env),
+    checkoutEnabled: !productionStore(env) || liveCheckoutConfigured(env),
     razorpayMode: rzpMode,
     supabaseConfigured: isSupabaseConfigured(env),
     supabasePublishableSet: Boolean(env.SUPABASE_PUBLISHABLE_KEY),
@@ -307,9 +306,10 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return handleProductionWebhook(request, env, json);
   }
 
-  // The production storefront must never simulate checkout or use the demo pricing table.
-  if (productionStore(env) && method === 'POST' && path.startsWith('/api/checkout/')) {
-    return json({ ok: false, error: 'Online checkout is temporarily unavailable.' }, 503);
+  // Production checkout uses verified Firebase identity and the real catalogue only.
+  if (productionStore(env)) {
+    const checkoutResponse = await handleLiveCheckout(request,env,url,json);
+    if (checkoutResponse) return checkoutResponse;
   }
 
   // Public catalogue reads (selective columns, pagination, optional category/search filter, short public edge cache)

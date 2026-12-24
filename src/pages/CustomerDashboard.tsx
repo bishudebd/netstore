@@ -16,7 +16,7 @@ import {
   CheckCircle2,
   ShieldAlert,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { formatINR } from '../data/catalog';
 import { ProductCard } from '../components/ProductCard';
 import { AppLink } from '../components/AppLink';
@@ -30,7 +30,7 @@ import {
   StudentSupportPanel,
 } from '../components/StudentCrmPanels';
 import { fetchCustomerLibrary } from '../lib/productApi';
-import { fetchMyOrders, recoverGuestOrder } from '../lib/commerceApi';
+import { fetchMyOrders, recoverGuestOrder, fetchOrderInvoice } from '../lib/commerceApi';
 import {
   fetchStudentSummary,
   updateCustomerCrmProfile,
@@ -86,7 +86,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
   const [recMsg, setRecMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    if (!session) return;
+    if (!session || IS_PRODUCTION_STORE) return;
     let active = true;
     const uid = session.isDemoSession ? 'demo-customer-01' : session.uid;
     void fetchCustomerLibrary(uid, session.email).then((res) => {
@@ -155,6 +155,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
   const myTickets = tickets.filter((t) => t.userId === session.uid || t.userEmail === session.email);
 
   const viewInvoiceForOrder = (orderId: string) => {
+    if(IS_PRODUCTION_STORE){void fetchOrderInvoice(orderId).then(r=>r.ok&&r.invoice?setActiveInvoice(r.invoice):notify(r.error||'Receipt not available yet.','error'));return;}
     const inv = serverInvoices.find((i) => i.orderId === orderId);
     if (inv) {
       setActiveInvoice(inv);

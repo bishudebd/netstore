@@ -47,7 +47,7 @@ async function readMatrix(env: Env): Promise<RoleMatrix | null> {
   if (!r.ok) return null;
   return r.data?.length ? sanitizeMatrix(r.data[0].matrix) : sanitizeMatrix(DEFAULT_ROLE_MATRIX);
 }
-async function firebaseIdentity(request: Request): Promise<AuthenticatedUser | null> {
+export async function firebaseIdentity(request: Request): Promise<AuthenticatedUser | null> {
   const token = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/)?.[1];
   if (!token || token.length>12000) return null;
   // Unverified token claims used ONLY as a project/type prefilter, never as authorization.
@@ -120,7 +120,7 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
     if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403);
     if(path.endsWith('/test-connection')&&method==='POST')return testLiveGateway(env,json);
     if(path.endsWith('/settings')&&method==='GET')return json(gatewaySettings(env));
-    return json({ok:false,error:'Live checkout remains disabled pending end-to-end payment and PDF delivery verification.'},409);
+    return json({ok:false,error:'Live gateway configuration is managed via encrypted Worker secrets.'},409);
   }
 
   if(cmsRoute) return actor.role==='super_admin'?handleCmsAdmin(request,env,url,json,actor.email):json({ok:false,error:'Super Admin access required.'},403);
