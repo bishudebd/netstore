@@ -18,7 +18,10 @@ async function razorpayGet(env: Env, path: string) {
   try {
     return await fetch('https://api.razorpay.com/v1/'+path,{
       headers:{Authorization:'Basic '+btoa(env.RAZORPAY_KEY_ID+':'+env.RAZORPAY_KEY_SECRET),Accept:'application/json'},
-      redirect:'error',signal:AbortSignal.timeout(10000)
+      // Workers before compatibility date 2026-12-22 reject redirect:'error'
+      // before sending the request. Manual mode does not follow redirects and
+      // callers reject every non-2xx response, protecting the Basic credential.
+      redirect:'manual',signal:AbortSignal.timeout(10000)
     });
   } catch { return null; }
 }
@@ -28,8 +31,16 @@ export async function testLiveGateway(env: Env, json: Json) {
   // Read-only API authentication check. Never create an order, charge a card,
   // expose an upstream payload, or return a private key in this operation.
   const response=await razorpayGet(env,'orders?count=1');
-  if(!response?.ok) return json({ok:false,configured,mode:'live',error:response?.status===401?'Razorpay rejected the API credentials.':'Could not verify Razorpay API connectivity.'},502);
-  await response.body?.cancel();
+  if(!response?.ok) {
+    const status=response?.status;
+    await response?.body?.cancel().catch(()=>{});
+    const error=status===401?'Razorpay rejected the API credentials.':
+      status===403?'Razorpay denied API access (HTTP 403). Check API access restrictions.':
+      status&&status>=300&&status<400?'Razorpay returned a redirect; it was blocked for security.':
+      status?'Razorpay API returned HTTP '+status+'.':'Could not reach Razorpay API (network or runtime error).';
+    return json({ok:false,configured,mode:'live',error},502);
+  }
+  await response.body?.cancel().catch(()=>{});
   return json({ok:true,configured,mode:'live',message:'Live Razorpay API authentication succeeded. No money was moved. Public checkout stays disabled until payment and delivery testing is complete.'});
 }
 export function gatewaySettings(env: Env) {
