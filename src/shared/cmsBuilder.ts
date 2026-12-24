@@ -292,6 +292,7 @@ export interface CmsPageRecord {
   summary: string;
   status: CmsPageStatus;
   isHomepage: boolean;
+  builtIn?: boolean;
   seoTitle: string;
   metaDescription: string;
   scheduledPublishAt?: string;

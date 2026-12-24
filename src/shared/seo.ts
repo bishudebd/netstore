@@ -1,3 +1,4 @@
+import type { CmsPageRecord } from './cmsBuilder.ts';
 import type { AppRoute } from '../types/store.ts';
 import {
   SEO_BLOG_ARTICLES,
@@ -27,6 +28,7 @@ export interface RouteSeoMeta {
 }
 
 export interface SeoCatalogSource {
+  cmsPage?: CmsPageRecord;
   products?: SeoProduct[];
   categories?: SeoCategory[];
   blogArticles?: SeoBlogArticle[];
@@ -91,6 +93,12 @@ export function getRouteSeoMeta(
       areaServed: 'IN',
     },
   };
+
+  if (catalog?.cmsPage) {
+    const p = catalog.cmsPage;
+    const canonicalUrl = `${baseUrl}/${p.slug}`;
+    return {title:p.seoTitle||p.title,description:p.metaDescription||p.summary||p.title,canonicalUrl,robots:'index, follow',ogType:'website',ogImage:defaultOgImage,httpStatus:200,jsonLd:[organizationLd,{'@context':'https://schema.org','@type':'WebPage',name:p.title,url:canonicalUrl}]};
+  }
 
   if (route.page === 'home') {
     return {
