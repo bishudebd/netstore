@@ -144,6 +144,48 @@ async function handleLiveAdminOrders(env:Env,url:URL,json:Json):Promise<Response
   return json({ok:true,orders:filtered,refunds,invoices:[],auditLogs:[],limited:r.data.length===500,refundError:refundsRes.ok?undefined:'Refund ledger unavailable. Retry shortly.'},200,headers);
 }
 
+
+// Read-only production exam ledger; editing and publication require the dedicated CBT workflow.
+const examReadPaths = new Set(['categories','subjects','patterns','series','tests','schedules','entitlements','questions','analytics']);
+const examRows = (v:unknown):Row[] => Array.isArray(v)?v as Row[]:[];
+const examOne = (v:unknown):Row => Array.isArray(v)?(v[0]||{}) as Row:v&&typeof v==='object'?v as Row:{};
+const examCamel = (v:Row):Row => Object.fromEntries(Object.entries(v).map(([k,x])=>[k.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase()),x]));
+async function examRead(env:Env, url:URL, json:Json):Promise<Response>{
+  const kind=url.pathname.split('/').pop()||'';
+  const noCache={'Cache-Control':'no-store'};
+  const out=(x:unknown)=>json(x,200,noCache);
+  const read=async (q:string):Promise<Row[]>=>{const r=await supabaseRest<Row[]>(env,q);if(!r.ok||!r.data)throw new Error('Exam database read failed.');return r.data;};
+  const base='?deleted_at=is.null&order=created_at.desc&limit=1000';
+  if(kind==='categories')return out({ok:true,categories:(await read('exam_categories'+base)).map(examCamel)});
+  if(kind==='subjects')return out({ok:true,subjects:(await read('subjects'+base)).map(examCamel),topics:(await read('topics'+base)).map(examCamel)});
+  if(kind==='patterns')return out({ok:true,patterns:(await read('exam_patterns'+base)).map(examCamel)});
+  if(kind==='series')return out({ok:true,series:(await read('test_series'+base)).map(examCamel)});
+  if(kind==='schedules')return out({ok:true,schedules:(await read('scheduled_publications?order=created_at.desc&limit=1000')).map(examCamel)});
+  if(kind==='entitlements')return out({ok:true,entitlements:(await read('exam_entitlements?order=created_at.desc&limit=1000')).map(examCamel)});
+  if(kind==='tests'){
+    const rows=await read('mock_tests'+base+'&select=*,exam_categories(name),mock_test_questions(*),mock_test_sections(*)');
+    const tests=rows.map(r=>{const {examCategories,mockTestQuestions,mockTestSections,...test}=examCamel(r); const refs=examRows(mockTestQuestions).map(examCamel).sort((a,b)=>Number(a.displayOrder)-Number(b.displayOrder));const sections=examRows(mockTestSections).map(examCamel).sort((a,b)=>Number(a.displayOrder)-Number(b.displayOrder)); return {...test,examCategoryName:String(examOne(examCategories).name||r.exam_category||''),verificationStatus:r.workflow_status,questionRefs:refs,sections,questionCount:refs.length,allowBackNavigation:true,sectionTimingEnabled:false}; });
+    return out({ok:true,tests});
+  }
+  if(kind==='questions'){
+    const q=url.searchParams, page=Math.max(1,Math.floor(Number(q.get('page'))||1)), size=Math.min(100,Math.max(1,Math.floor(Number(q.get('pageSize'))||25)));
+    const filter=['deleted_at=is.null']; if(q.get('includeDeleted')==='true')filter.length=0;
+    for(const [param,col] of [['examCategoryId','exam_category_id'],['difficulty','difficulty'],['status','verification_status']]){const v=q.get(param);if(v&&v!=='all'&&safeId(v))filter.push(col+'=eq.'+encodeURIComponent(v));}
+    // Load a bounded editable question bank. Return explicit error rather than silently truncating.
+    const rows=await read('question_bank?'+filter.concat(['select=*,subjects(name),topics(name),question_options(*),question_verifications(*)','order=created_at.desc,id.asc','limit=1000']).join('&'));
+    if(rows.length===1000)return json({ok:false,error:'Question bank exceeds this initial reader limit; narrow filters.'},422,noCache);
+    const term=(q.get('search')||'').trim().toLowerCase();
+    const items=rows.map<Row>(r=>{const {subjects,topics,questionOptions,questionVerifications,...question}=examCamel(r);const v=examOne(questionVerifications);return {...question,subjectName:String(examOne(subjects).name||''),topicName:String(examOne(topics).name||''),options:examRows(questionOptions).map(o=>({id:o.id,index:o.option_index,text:o.option_text,imageUrl:o.option_image_url,isCorrect:o.is_correct})).sort((a,b)=>Number(a.index)-Number(b.index)),answerVerified:Boolean(v.answer_verified),explanationVerified:Boolean(v.explanation_verified),sourceVerified:Boolean(v.source_verified),factualReviewByHuman:Boolean(v.factual_review_by_human),verifiedByEmail:v.reviewer_email};}).filter(r=>!term||[r.questionText,r.questionCode,r.subjectName,r.topicName,...(Array.isArray(r.tags)?r.tags:[])].some(v=>String(v||'').toLowerCase().includes(term)));
+    return out({ok:true,items:items.slice((page-1)*size,page*size),total:items.length,page,pageSize:size,totalPages:Math.max(1,Math.ceil(items.length/size))});
+  }
+  if(kind==='analytics'){
+    const [c,p,q,t,a]=await Promise.all([read('exam_categories?deleted_at=is.null&select=id&limit=1000'),read('exam_patterns?deleted_at=is.null&select=id&limit=1000'),read('question_bank?deleted_at=is.null&select=verification_status,difficulty,times_served,times_correct,subjects(name)&limit=1000'),read('mock_tests?deleted_at=is.null&select=workflow_status&limit=1000'),read('exam_attempts?select=status&limit=1000')]);
+    const complete=a.filter(x=>x.status==='submitted'||x.status==='auto_submitted').length;
+    return out({ok:true,analytics:{totalCategories:c.length,totalPatterns:p.length,totalQuestions:q.length,verifiedQuestions:q.filter(x=>['verified','published'].includes(String(x.verification_status))).length,pendingQuestions:q.filter(x=>x.verification_status==='pending_review').length,totalTests:t.length,publishedTests:t.filter(x=>x.workflow_status==='published').length,totalAttempts:a.length,completedAttempts:complete,completionRate:a.length?100*complete/a.length:0,averageScore:0,difficultyStats:[],subjectStats:[]}});
+  }
+  return json({ok:false,error:'Unknown examination read route.'},404,noCache);
+}
+
 export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json):Promise<Response|null> {
   const path=url.pathname, method=request.method.toUpperCase();
   const categoryRoute=path==='/api/admin/categories'||path.startsWith('/api/admin/categories/');
@@ -151,13 +193,18 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
   const me=path==='/api/auth/me'&&method==='GET';
   const gatewayRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/payments/settings'||path==='/api/admin/payments/test-connection');
   const orderRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/orders'||path==='/api/admin/orders/export'||/^\/api\/admin\/orders\/ORD-[a-f0-9]{32}\/invoice$/.test(path));
+  const examRoute=method==='GET'&&(env.STORE_MODE||'demo').toLowerCase()==='live'&&path.startsWith('/api/admin/exams/')&&examReadPaths.has(path.split('/').pop()||'');
   const productRoute=productAdminRoute(path);
   const mediaRoute=mediaAdminRoute(path);
   const cmsRoute=cmsAdminRoute(path);
-  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute) return null;
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute&&!examRoute) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
+  if(examRoute){
+    if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
+    try{return await examRead(env,url,json);}catch{return json({ok:false,error:'Could not load live examination data.'},502,{'Cache-Control':'no-store'});}
+  }
   if(orderRoute){
     if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
     if(method!=='GET')return json({ok:false,error:'Method not allowed.'},405);
