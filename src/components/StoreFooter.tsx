@@ -4,7 +4,8 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { AppLink } from './AppLink';
 
 export const StoreFooter: React.FC = () => {
-  const { settings, siteConfig, notify } = useStore();
+  const { settings, siteConfig, notify, route } = useStore();
+  const compactHomeFooter = route.page === 'home';
   const [email, setEmail] = useState('');
   const [consent, setConsent] = useState(false);
 
@@ -21,8 +22,8 @@ export const StoreFooter: React.FC = () => {
   };
 
   return (
-    <footer className="mt-16 sm:mt-20 border-t border-[#E8B73E]/30 bg-[#071426] pb-nav-safe text-[#E2E8F0] md:pb-0">
-      <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
+    <footer className={`${compactHomeFooter ? 'mt-4' : 'mt-16'} sm:mt-20 border-t border-[#E8B73E]/30 bg-[#071426] pb-nav-safe text-[#E2E8F0] md:pb-0`}>
+      <div className={`mx-auto max-w-7xl px-4 ${compactHomeFooter ? 'pt-5 pb-16 sm:py-16' : 'py-16'} sm:px-6 lg:px-8`}>
         <div className="grid grid-cols-1 gap-12 md:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-4">
             <h3 className="font-editorial text-xl font-extrabold text-[#FFFFFF]">
