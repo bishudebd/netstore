@@ -186,6 +186,47 @@ async function examRead(env:Env, url:URL, json:Json):Promise<Response>{
   return json({ok:false,error:'Unknown examination read route.'},404,noCache);
 }
 
+
+// Mock-test approval is separate from factual approval of individual questions.
+// Only a verified Super Admin may approve the test; never auto-publish or change answer keys.
+async function verifyLiveMockTest(request:Request,env:Env,id:string,json:Json,actor:Actor):Promise<Response>{
+  const headers={'Cache-Control':'no-store'};
+  const fail=(error:string,status=400)=>json({ok:false,error},status,headers);
+  if(!safeId(id))return fail('Invalid mock test ID.');
+  const body=await request.json().catch(()=>null) as {action?:unknown;notes?:unknown}|null;
+  if(!body||typeof body.action!=='string')return fail('A mock test action is required.');
+  if(body.action==='publish')return fail('Test publication is unavailable until the production student attempt and scoring routes are ready. Verified data remains saved.',409);
+  if(body.action!=='verify'&&body.action!=='approve')return fail('This production action is not implemented.',400);
+  const filter='id=eq.'+encodeURIComponent(id)+'&deleted_at=is.null';
+  const found=await supabaseRest<Row[]>(env,'mock_tests?'+filter+'&select=id,title,workflow_status,reviewer_notes,updated_at&limit=1');
+  if(!found.ok)return fail('Could not load the mock test.',502);
+  const test=found.data?.[0];
+  if(!test)return fail('Mock test not found.',404);
+  if(test.workflow_status==='published')return fail('Published tests must not be changed by Verify.',409);
+  const refs=await supabaseRest<Row[]>(env,'mock_test_questions?mock_test_id=eq.'+encodeURIComponent(id)+'&select=question_id,question_bank(id,question_type,question_text,question_image_url,passage_text,numerical_answer,verification_status,deleted_at,question_options(option_index,option_text,option_image_url,is_correct))&limit=1000');
+  if(!refs.ok||!refs.data)return fail('Could not validate the linked questions.',502);
+  if(!refs.data.length)return fail('Add at least one question before verifying.');
+  if(refs.data.length>=1000)return fail('Test contains too many questions to verify safely.');
+  const invalid=refs.data.filter(ref=>{
+    const q=examOne(ref.question_bank);
+    if(!q.id||q.deleted_at||q.verification_status==='rejected'||String(q.question_text||'').trim().length<3)return true;
+    if(q.question_type==='numerical')return q.numerical_answer===null||q.numerical_answer===undefined||!Number.isFinite(Number(q.numerical_answer));
+    const options=examRows(q.question_options), correct=options.filter(o=>o.is_correct===true).length;
+    if(options.length<2||new Set(options.map(o=>o.option_index)).size!==options.length||options.some(o=>!String(o.option_text||'').trim()&&!o.option_image_url))return true;
+    return q.question_type==='multiple_mcq'?correct<1:correct!==1;
+  });
+  if(invalid.length)return fail(String(invalid.length)+' linked question(s) have missing, invalid or rejected content. Correct them before verifying.',409);
+  if(test.workflow_status==='verified')return json({ok:true,test:{...examCamel(test),verificationStatus:'verified'},questionCount:refs.data.length},200,headers);
+  if(!['draft','pending_review','rejected'].includes(String(test.workflow_status)))return fail('Mock test is not in a verifiable state.',409);
+  const reviewSample=typeof body.notes==='string'?body.notes.trim().slice(0,600):'';
+  const notes=[String(test.reviewer_notes||'').trim(),reviewSample,'Test-level approval by Super Admin; linked question structure checked. Individual factual-review statuses remain unchanged.'].filter(Boolean).join('\n').slice(-3000);
+  const saved=await supabaseRest<Row[]>(env,'mock_tests?'+filter+'&workflow_status=eq.'+encodeURIComponent(String(test.workflow_status))+'&updated_at=eq.'+encodeURIComponent(String(test.updated_at)),{method:'PATCH',body:JSON.stringify({workflow_status:'verified',reviewer_notes:notes,updated_at:new Date().toISOString()})});
+  if(!saved.ok)return fail('Could not save the verified status.',502);
+  if(!saved.data?.[0])return fail('Mock test changed while verification was in progress. Refresh and try again.',409);
+  await log(env,actor,'MOCK_TEST_VERIFY',id,'Verified test structure with '+refs.data.length+' linked questions; no question-level factual approval or publication was applied.');
+  return json({ok:true,test:{...examCamel(saved.data[0]),verificationStatus:'verified'},questionCount:refs.data.length},200,headers);
+}
+
 export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json):Promise<Response|null> {
   const path=url.pathname, method=request.method.toUpperCase();
   const categoryRoute=path==='/api/admin/categories'||path.startsWith('/api/admin/categories/');
@@ -194,13 +235,19 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
   const gatewayRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/payments/settings'||path==='/api/admin/payments/test-connection');
   const orderRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/orders'||path==='/api/admin/orders/export'||/^\/api\/admin\/orders\/ORD-[a-f0-9]{32}\/invoice$/.test(path));
   const examRoute=method==='GET'&&(env.STORE_MODE||'demo').toLowerCase()==='live'&&path.startsWith('/api/admin/exams/')&&examReadPaths.has(path.split('/').pop()||'');
+  const mockTestAction=(env.STORE_MODE||'demo').toLowerCase()==='live'?path.match(/^\/api\/admin\/exams\/tests\/([a-zA-Z0-9_-]{1,80})\/action$/):null;
   const productRoute=productAdminRoute(path);
   const mediaRoute=mediaAdminRoute(path);
   const cmsRoute=cmsAdminRoute(path);
-  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute&&!examRoute) return null;
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute&&!examRoute&&!mockTestAction) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
+  if(mockTestAction){
+    if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
+    if(method!=='POST')return json({ok:false,error:'Method not allowed.'},405,{'Cache-Control':'no-store'});
+    try{return await verifyLiveMockTest(request,env,mockTestAction[1],json,actor);}catch{return json({ok:false,error:'Could not complete mock test verification.'},502,{'Cache-Control':'no-store'});}
+  }
   if(examRoute){
     if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
     try{return await examRead(env,url,json);}catch{return json({ok:false,error:'Could not load live examination data.'},502,{'Cache-Control':'no-store'});}
