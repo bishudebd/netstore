@@ -278,6 +278,33 @@ async function liveCbt(request:Request,env:Env,url:URL,json:Json):Promise<Respon
  return fail('This examination feature is not available yet.',404);
 }
 
+
+// Question review is a transactional, Super Admin-only operation in production.
+async function reviewLiveQuestions(request:Request,env:Env,url:URL,json:Json,actor:Actor,id:string|null):Promise<Response>{
+  const headers={'Cache-Control':'no-store'};
+  const fail=(error:string,status=400)=>json({ok:false,error},status,headers);
+  if(request.method.toUpperCase()!=='POST')return fail('Method not allowed.',405);
+  if(request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return fail('Invalid request origin.',403);
+  const body=await request.json().catch(()=>null) as Row|null;
+  if(!body||typeof body!=='object'||Array.isArray(body))return fail('Question review payload required.');
+  const batch=id===null;
+  const ids=batch?body.ids:[id];
+  if(!Array.isArray(ids)||ids.length<1||ids.length>100||ids.some(x=>typeof x!=='string'||!safeId(x))||new Set(ids).size!==ids.length)return fail('Select 1 to 100 valid, unique questions.');
+  const status=body.status;
+  if(typeof status!=='string'||!['verified','published','rejected','draft','pending_review'].includes(status)||(batch&&!['verified','published'].includes(status)))return fail('Invalid verification status.');
+  const human=body.factualReviewByHuman===true;
+  // The batch checkbox explicitly attests factual review AND answer keys; older clients only send one flag.
+  const flags={factualReviewByHuman:human,answerVerified:batch?human:body.answerVerified===true,explanationVerified:body.explanationVerified===true,sourceVerified:body.sourceVerified===true};
+  if(['verified','published'].includes(status)&&(!human||!flags.answerVerified))return fail('Confirm human factual review and answer key checks before verifying or publishing.');
+  const notes=typeof body.reviewerNotes==='string'?body.reviewerNotes.trim():'';
+  if(notes.length>3000)return fail('Reviewer notes must be 3,000 characters or fewer.');
+  const r=await supabaseRpc<Row>(env,'netoday_question_review_v1',{p_ids:ids,p_status:status,p_batch:batch,p_flags:flags,p_notes:notes,p_actor_email:actor.email,p_actor_role:actor.role});
+  if(!r.ok)return fail('Unable to save question review. Please retry.',502);
+  const data=examOne(r.data);
+  if(data.ok!==true)return fail(String(data.error||'Question review could not be saved.'),409);
+  return json({ok:true,updated:data.updated,status:data.status},200,headers);
+}
+
 export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json):Promise<Response|null> {
   const path=url.pathname, method=request.method.toUpperCase();
   if((env.STORE_MODE||'demo').toLowerCase()==='live'&&path.startsWith('/api/exams/')){if(!isSupabaseConfigured(env))return json({ok:false,error:'Database connection unavailable.'},503);try{return await liveCbt(request,env,url,json);}catch{return json({ok:false,error:'Could not complete examination request. Please retry.'},502,{'Cache-Control':'no-store'});}}
@@ -288,13 +315,18 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
   const orderRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/orders'||path==='/api/admin/orders/export'||/^\/api\/admin\/orders\/ORD-[a-f0-9]{32}\/invoice$/.test(path));
   const examRoute=method==='GET'&&(env.STORE_MODE||'demo').toLowerCase()==='live'&&path.startsWith('/api/admin/exams/')&&examReadPaths.has(path.split('/').pop()||'');
   const mockTestAction=(env.STORE_MODE||'demo').toLowerCase()==='live'?path.match(/^\/api\/admin\/exams\/tests\/([a-zA-Z0-9_-]{1,80})\/action$/):null;
+  const questionReview=(env.STORE_MODE||'demo').toLowerCase()==='live'?(path==='/api/admin/exams/questions/batch-verify'?{id:null}:path.match(/^\/api\/admin\/exams\/questions\/([a-zA-Z0-9_-]{1,80})\/verify$/)?{id:path.split('/')[5]}:null):null;
   const productRoute=productAdminRoute(path);
   const mediaRoute=mediaAdminRoute(path);
   const cmsRoute=cmsAdminRoute(path);
-  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute&&!examRoute&&!mockTestAction) return null;
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute&&!examRoute&&!mockTestAction&&!questionReview) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
+  if(questionReview){
+    if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
+    try{return await reviewLiveQuestions(request,env,url,json,actor,questionReview.id);}catch{return json({ok:false,error:'Could not complete question verification. Please retry.'},502,{'Cache-Control':'no-store'});}
+  }
   if(mockTestAction){
     if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
     if(method!=='POST')return json({ok:false,error:'Method not allowed.'},405,{'Cache-Control':'no-store'});
