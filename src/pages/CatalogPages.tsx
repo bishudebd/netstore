@@ -3,10 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Download,
-  Heart,
   Search,
   ShieldCheck,
-  ShoppingBag,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { discountPercent, formatINR } from '../data/catalog';
@@ -383,7 +381,7 @@ export const SearchResultsPage: React.FC<{ initialQuery: string }> = ({ initialQ
 };
 
 export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
-  const { products, categories, wishlist, toggleWishlist, addToCart, buyNow } = useStore();
+  const { products, categories, addToCart, buyNow } = useStore();
 
   const product = products.find((p) => p.slug === slug && p.status === 'published');
   if (!product) {
@@ -392,7 +390,6 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
 
   const categoryObj = categories.find((c) => c.id === product.categoryId);
   const categoryName = categoryObj?.name || 'Digital Edition';
-  const saved = wishlist.includes(product.id);
   const pricePaise = product.isFree ? 0 : product.discountedPricePaise;
   const offPct = product.isFree ? 0 : discountPercent(product.regularPricePaise, product.discountedPricePaise);
   const related = products.filter((p) => p.status === 'published' && p.id !== product.id).slice(0, 3);
@@ -476,39 +473,19 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
               <button
                 type="button"
                 onClick={() => buyNow(product.id)}
-                className="btn-gold-gradient flex min-h-[46px] flex-1 min-w-[140px] items-center justify-center gap-2 rounded-md px-6 py-3 text-sm font-bold cursor-pointer"
+                className="btn-gold-gradient flex min-h-[46px] w-full items-center justify-center gap-2 rounded-md px-6 py-3 text-sm font-bold cursor-pointer"
               >
                 <span>{product.isFree ? 'Get Free PDF' : 'Buy Now'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => addToCart(product.id)}
-                className="flex min-h-[46px] flex-1 min-w-[140px] items-center justify-center gap-2 border border-[#0B132B] bg-transparent px-5 py-3 text-sm font-semibold text-[#0B132B] transition-colors hover:bg-[#0B132B]/5 dark:border-[#D4AF37] dark:text-[#D4AF37] dark:hover:bg-[#D4AF37]/10 cursor-pointer"
-              >
-                <ShoppingBag className="h-4 w-4" />
-                <span>{product.isFree ? 'Add to Bag' : 'Add to Cart'}</span>
               </button>
               <a
                 href={`/api/products/${encodeURIComponent(product.id)}/sample`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex min-h-[46px] items-center justify-center gap-2 border border-[#0B132B]/25 px-5 py-3 text-sm font-semibold text-[#0B132B] transition-colors hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 border border-[#0B132B]/25 px-5 py-3 text-sm font-semibold text-[#0B132B] transition-colors hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
               >
                 <Download className="h-4 w-4" />
                 <span>Sample PDF (1 page)</span>
               </a>
-              <button
-                type="button"
-                onClick={() => toggleWishlist(product.id)}
-                aria-label="Toggle wishlist"
-                className={`flex h-[46px] w-[46px] items-center justify-center border transition-colors ${
-                  saved
-                    ? 'border-[#D4AF37] text-[#8C6D14] dark:text-[#D4AF37]'
-                    : 'border-[#0B132B]/25 text-[#64748B] hover:border-[#D4AF37] dark:border-white/25 dark:text-[#94A3B8]'
-                }`}
-              >
-                <Heart className="h-4 w-4" fill={saved ? 'currentColor' : 'none'} />
-              </button>
             </div>
 
             <div className="flex items-start gap-2.5 border-t border-[#0B132B]/8 pt-4 text-xs text-[#64748B] dark:border-white/10 dark:text-[#94A3B8]">
