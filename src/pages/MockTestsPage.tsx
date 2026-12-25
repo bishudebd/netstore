@@ -21,6 +21,8 @@ import { useStore } from '../context/StoreContext';
 import { AppLink } from '../components/AppLink';
 import {
   fetchAttemptState,
+  fetchAttemptResult,
+  fetchExamTest,
   fetchExamCatalog,
   fetchLeaderboard,
   saveAttemptResponse,
@@ -95,7 +97,7 @@ export const MockTestsPage: React.FC = () => {
           Computer-Based Mock Tests & Daily Quizzes
         </h1>
         <p className="max-w-2xl text-sm leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
-          Real server-timed CBT examinations with automatic refresh recovery, negative marking accuracy, verified answer explanations, and real anonymized rankings.
+          Real server-timed CBT examinations with automatic refresh recovery, negative marking accuracy, answer explanations, and real anonymized rankings.
         </p>
       </div>
 
@@ -233,13 +235,18 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
     status: QuestionPaletteStatus;
   }>>({});
   const autoSubmitFired = useRef(false);
+  const saveQueue=useRef<Promise<void>>(Promise.resolve());
+  const unsaved=useRef(new Map<string,{selectedOptionIndices:number[];numericalResponse?:number|null;status:QuestionPaletteStatus}>());
+  const submitting=useRef(false);
+  const deadline=useRef(0);
+  const preview=new URLSearchParams(window.location.search).get('preview')==='1';
+  const attemptKey=(id:string)=>'nd_att_'+(preview?'preview_':'')+id;
 
   // Load test instructions (and check if an active session already exists)
   useEffect(() => {
     let active = true;
     setPhase('loading');
-    fetch(`/api/exams/tests/${encodeURIComponent(slug)}`)
-      .then((r) => r.json())
+    fetchExamTest(slug)
       .then(async (res) => {
         if (!active) return;
         if (!res.ok || !res.test) {
@@ -249,13 +256,14 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
         }
         setTestMeta(res.test);
         // Check sessionStorage attempt pointer strictly for fast resume lookup (server remains source of truth!)
-        const savedAttId = window.sessionStorage.getItem(`nd_att_${res.test.id}`);
+        const savedAttId = window.sessionStorage.getItem(attemptKey(res.test.id));
         if (savedAttId) {
           const attRes = await fetchAttemptState(savedAttId, userIdentity);
           if (active && attRes.ok && attRes.attempt?.status === 'active') {
             hydrateActiveAttempt(attRes.attempt);
             return;
           }
+          if(active&&attRes.ok&&attRes.attempt?.resultAvailable){const rr=await fetchAttemptResult(savedAttId,userIdentity);if(active&&rr.ok&&rr.result){setResult(rr.result);setRankInfo(rr.rankInfo||null);setReview(rr.review||[]);setPhase('result');return;}}
         }
         setPhase('instructions');
       })
@@ -268,11 +276,14 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
     return () => {
       active = false;
     };
-  }, [slug, userIdentity.userId]);
+  }, [slug, userIdentity.userId, preview]);
 
   const hydrateActiveAttempt = (att: ActiveAttemptPayload) => {
     setAttempt(att);
     setRemainingSec(att.remainingSeconds);
+    deadline.current=performance.now()+att.remainingSeconds*1000;
+    unsaved.current.clear();
+    saveQueue.current=Promise.resolve();
     const map: typeof responses = {};
     for (const q of att.questions) {
       const existing = att.responses[q.questionId];
@@ -290,13 +301,14 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
     setResponses(map);
     setCurrentIdx(0);
     autoSubmitFired.current = false;
-    window.sessionStorage.setItem(`nd_att_${att.mockTestId}`, att.id);
+    window.sessionStorage.setItem(attemptKey(att.mockTestId), att.id);
     setPhase('exam');
   };
 
   const handleStartExam = async () => {
     if (!testMeta) return;
     setPhase('loading');
+    try {
     const res = await startOrResumeAttempt({
       mockTestId: testMeta.id,
       userId: userIdentity.userId,
@@ -309,49 +321,30 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
       return;
     }
     hydrateActiveAttempt(res.attempt);
+    } catch {setErrorMsg('Could not connect. Please try again.');setPhase('error');}
   };
 
-  const persistResponse = useCallback(
-    async (qId: string, next: { selectedOptionIndices: number[]; numericalResponse?: number | null; status: QuestionPaletteStatus }) => {
-      setResponses((prev) => ({ ...prev, [qId]: next }));
-      if (!attempt) return;
-      try {
-        const res = await saveAttemptResponse(attempt.id, userIdentity, {
-          questionId: qId,
-          ...next,
-        });
-        setNetworkOffline(false);
-        if (typeof res.remainingSeconds === 'number') setRemainingSec(res.remainingSeconds);
-        if (res.autoSubmitted) {
-          void handleFinalSubmit();
-        }
-      } catch {
-        setNetworkOffline(true);
-      }
-    },
-    [attempt, userIdentity]
-  );
-
-  const handleFinalSubmit = useCallback(async () => {
-    if (!attempt) return;
-    setConfirmSubmit(false);
-    const res = await submitAttempt(attempt.id, userIdentity);
-    if (!res.ok || !res.result) {
-      setErrorMsg(res.error || 'Submission failed. Please retry.');
-      return;
-    }
-    window.sessionStorage.removeItem(`nd_att_${attempt.mockTestId}`);
-    setResult(res.result);
-    setRankInfo(res.rankInfo || null);
-    setReview(res.review || []);
-    setPhase('result');
-  }, [attempt, userIdentity]);
+  const persistResponse = useCallback(async(qId:string,next:{selectedOptionIndices:number[];numericalResponse?:number|null;status:QuestionPaletteStatus})=>{
+    if(!attempt||submitting.current||performance.now()>=deadline.current)return;
+    setResponses(prev=>({...prev,[qId]:next}));unsaved.current.set(qId,next);
+    const job=async()=>{try{const res=await saveAttemptResponse(attempt.id,userIdentity,{questionId:qId,...next});if(!res.ok)throw Error(res.error||'Save failed');if(unsaved.current.get(qId)===next)unsaved.current.delete(qId);setNetworkOffline(unsaved.current.size>0);}catch{setNetworkOffline(true);}};
+    saveQueue.current=saveQueue.current.then(job,job);await saveQueue.current;
+  },[attempt,userIdentity]);
+  const handleFinalSubmit=useCallback(async()=>{
+    if(!attempt||submitting.current)return;submitting.current=true;setConfirmSubmit(false);setErrorMsg('');
+    try{
+      await saveQueue.current;
+      if(performance.now()<deadline.current){for(const [qId,next] of unsaved.current){const res=await saveAttemptResponse(attempt.id,userIdentity,{questionId:qId,...next});if(!res.ok){if(res.remainingSeconds===0)break;throw Error(res.error||'Answers not synced. Please retry.');}unsaved.current.delete(qId);}}
+      const res=await submitAttempt(attempt.id,userIdentity);if(!res.ok||!res.result)throw Error(res.error||'Submission failed. Please retry.');
+      window.sessionStorage.removeItem(attemptKey(attempt.mockTestId));setResult(res.result);setRankInfo(res.rankInfo||null);setReview(res.review||[]);setPhase('result');
+    }catch(e){setErrorMsg(e instanceof Error?e.message:'Submission failed. Please retry.');setNetworkOffline(true);}finally{submitting.current=false;}
+  },[attempt,userIdentity,preview]);
 
   // Server-authoritative countdown ticker (always derived from attempt.expiresAt!)
   useEffect(() => {
     if (phase !== 'exam' || !attempt) return;
     const timer = window.setInterval(() => {
-      const left = Math.max(0, Math.floor((Date.parse(attempt.expiresAt) - Date.now()) / 1000));
+      const left = Math.max(0, Math.ceil((deadline.current - performance.now()) / 1000));
       setRemainingSec(left);
       if (left <= 0 && !autoSubmitFired.current) {
         autoSubmitFired.current = true;
@@ -462,7 +455,7 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
           <div className="flex items-center gap-3">
             {networkOffline && (
               <span className="inline-flex items-center gap-1 bg-rose-700 px-2 py-1 text-[10px] font-semibold">
-                <WifiOff className="h-3 w-3" /> Sync retrying
+                <WifiOff className="h-3 w-3" /> Answers not synced
               </span>
             )}
             <div className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-mono text-sm font-bold ${remainingSec < 120 ? 'bg-rose-600 text-white' : 'bg-[#D4AF37] text-[#0B132B]'}`}>
@@ -474,6 +467,7 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
           </div>
         </div>
 
+        {errorMsg&&<p role="alert" className="bg-rose-100 px-4 py-2 text-sm text-rose-900">{errorMsg}</p>}
         {/* Subject Tabs */}
         <div className="flex gap-1 overflow-x-auto border-b border-[#0B132B]/10 bg-white px-4 py-2 dark:border-white/10 dark:bg-[#0E1833]">
           {sections.map((sec) => {
