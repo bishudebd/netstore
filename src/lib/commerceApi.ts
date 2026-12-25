@@ -181,8 +181,9 @@ export async function fetchOrderInvoice(
   orderId: string,
   opts?: { userId?: string; email?: string; isAdmin?: boolean }
 ): Promise<{ ok: boolean; error?: string; invoice?: InvoiceRecord; orderStatus?: string }> {
-  const headers = opts?.isAdmin ? adminHeaders(opts.email) : {...customerHeaders(opts?.userId, opts?.email), ...await checkoutHeaders()};
-  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/invoice`, { headers });
+  const headers = opts?.isAdmin ? await paymentAdminHeaders(opts.email) : {...customerHeaders(opts?.userId, opts?.email), ...await checkoutHeaders()};
+  const prefix=opts?.isAdmin && /^ORD-[a-f0-9]{32}$/.test(orderId)?'/api/admin/orders':'/api/orders';
+  const res = await fetch(`${prefix}/${encodeURIComponent(orderId)}/invoice`, { headers, cache:'no-store' });
   return readJson<{ invoice?: InvoiceRecord; orderStatus?: string }>(res);
 }
 
@@ -263,16 +264,20 @@ export async function fetchAdminOrders(
   refunds: RefundRecord[];
   invoices: InvoiceRecord[];
   auditLogs: FinancialAuditLogRecord[];
+  limited?: boolean;
+  refundError?: string;
 }> {
   const qs = new URLSearchParams();
   if (params?.search) qs.set('search', params.search);
   if (params?.status) qs.set('status', params.status);
-  const res = await fetch(`/api/admin/orders?${qs.toString()}`, { headers: adminHeaders(actorEmail) });
+  const res = await fetch(`/api/admin/orders?${qs.toString()}`, { headers: await paymentAdminHeaders(actorEmail), cache: 'no-store' });
   const data = await readJson<{
     orders?: CommerceOrder[];
     refunds?: RefundRecord[];
     invoices?: InvoiceRecord[];
     auditLogs?: FinancialAuditLogRecord[];
+    limited?: boolean;
+    refundError?: string;
   }>(res);
   return {
     ok: data.ok,
@@ -281,11 +286,13 @@ export async function fetchAdminOrders(
     refunds: data.refunds || [],
     invoices: data.invoices || [],
     auditLogs: data.auditLogs || [],
+    limited: data.limited,
+    refundError: data.refundError,
   };
 }
 
 export async function exportAdminOrdersCsv(actorEmail?: string): Promise<{ ok: boolean; csv?: string; error?: string }> {
-  const res = await fetch('/api/admin/orders/export', { headers: adminHeaders(actorEmail) });
+  const res = await fetch('/api/admin/orders/export', { headers: await paymentAdminHeaders(actorEmail), cache: 'no-store' });
   if (!res.ok) return { ok: false, error: 'Failed to export orders CSV.' };
   return { ok: true, csv: await res.text() };
 }

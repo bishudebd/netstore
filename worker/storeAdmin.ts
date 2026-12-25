@@ -7,6 +7,7 @@ import { ALL_PERMISSIONS, DEFAULT_ROLE_MATRIX, type PermissionKey, type RoleMatr
 import { validateCategoryPayload, wouldCreateCategoryCycle, type ExtendedCategoryRecord } from '../src/shared/productCatalog.ts';
 import { isSupabaseConfigured, supabaseRest, verifySupabaseUser, supabaseRpc } from './supabase.ts';
 import type { Env, AuthenticatedUser } from './types.ts';
+import type { CommerceOrder, InvoiceRecord } from '../src/shared/commerce.ts';
 import { gatewaySettings, testLiveGateway } from './paymentGateway.ts';
 import { handleProductAdmin, productAdminRoute } from './storeProducts.ts';
 import { handleCmsAdmin, cmsAdminRoute } from './storeCms.ts';
@@ -103,19 +104,65 @@ function writePayload(d:Partial<ExtendedCategoryRecord>,order:number):Row {
     status:d.status||'active',display_order:order,sort_order:order,updated_at:new Date().toISOString()};
 }
 const has = (a:Actor, permission:PermissionKey) => a.role==='super_admin'||a.permissions.includes(permission);
+// Read-only live commerce ledger. Uses the same server-verified owner identity as other admin modules.
+type LiveOrderRow = { id:string; invoice_number:string; user_id:string|null; checkout_firebase_uid:string|null; customer_name:string; customer_email:string; customer_phone:string|null; customer_state:string|null; subtotal_paise:number; discount_paise:number; tax_paise:number; total_paise:number; refunded_paise:number|null; payment_status:string; fulfillment_status:string|null; payment_method:string|null; razorpay_order_id:string|null; razorpay_payment_id:string|null; coupon_code:string|null; terms_accepted_at:string|null; created_at:string; updated_at:string; order_items:{product_id:string; title:string; price_paise:number}[]; entitlements:{product_id:string; revoked:boolean}[]; payments:{status:string; captured_at:string|null}[] };
+const LIVE_ORDER_SELECT='id,invoice_number,user_id,checkout_firebase_uid,customer_name,customer_email,customer_phone,customer_state,subtotal_paise,discount_paise,tax_paise,total_paise,refunded_paise,payment_status,fulfillment_status,payment_method,razorpay_order_id,razorpay_payment_id,coupon_code,terms_accepted_at,created_at,updated_at,order_items(product_id,title,price_paise),entitlements(product_id,revoked),payments(status,captured_at)';
+function asCommerceOrder(o:LiveOrderRow):CommerceOrder {
+  const status:CommerceOrder['status']=o.payment_status==='captured'?'paid':o.payment_status==='authorized'?'processing':o.payment_status==='refunded'?'refunded':o.payment_status==='partially_refunded'?'partially_refunded':o.payment_status==='failed'?'failed':o.payment_status==='cancelled'?'cancelled':'pending';
+  const items=(o.order_items||[]).map(i=>({itemId:i.product_id,itemType:'product' as const,title:i.title,unitPricePaise:Number(i.price_paise),regularPricePaise:Number(i.price_paise),quantity:1}));
+  const entitlements=o.entitlements||[];
+  let fulfillmentStatus:CommerceOrder['fulfillmentStatus']='pending';
+  if(entitlements.length&&entitlements.every(e=>e.revoked))fulfillmentStatus='revoked';
+  else if(status==='paid'&&items.length&&items.every(i=>entitlements.some(e=>e.product_id===i.itemId&&!e.revoked)))fulfillmentStatus='fulfilled';
+  else if(o.fulfillment_status==='failed'||o.fulfillment_status==='processing'||o.fulfillment_status==='revoked')fulfillmentStatus=o.fulfillment_status;
+  const subtotalPaise=Number(o.subtotal_paise),discountPaise=Number(o.discount_paise),taxPaise=Number(o.tax_paise);
+  const paidAt=(o.payments||[]).find(p=>p.status==='captured'&&p.captured_at)?.captured_at||null;
+  return {id:o.id,invoiceNumber:o.invoice_number,userId:o.checkout_firebase_uid||o.user_id||'',isGuest:!(o.checkout_firebase_uid||o.user_id),customerName:o.customer_name,customerEmail:o.customer_email,customerPhone:o.customer_phone||'',customerState:o.customer_state||undefined,items,subtotalPaise,discountPaise,taxPaise,taxRatePercent:subtotalPaise>discountPaise?taxPaise/(subtotalPaise-discountPaise)*100:0,totalPaise:Number(o.total_paise),refundedPaise:Number(o.refunded_paise||0),currency:'INR',appliedCoupon:o.coupon_code||undefined,razorpayOrderId:o.razorpay_order_id||'',razorpayPaymentId:o.razorpay_payment_id||undefined,paymentMethod:o.payment_method||undefined,paymentMode:'live',status,fulfillmentStatus,termsAcceptedAt:o.terms_accepted_at||'',createdAt:o.created_at,updatedAt:o.updated_at,paidAt};
+}
+async function handleLiveAdminOrders(env:Env,url:URL,json:Json):Promise<Response> {
+  const headers={'Cache-Control':'no-store'};
+  const invoice=/^\/api\/admin\/orders\/(ORD-[a-f0-9]{32})\/invoice$/.exec(url.pathname);
+  const query='orders?mode=eq.live&select='+LIVE_ORDER_SELECT+'&order=created_at.desc'+(invoice?'&id=eq.'+encodeURIComponent(invoice[1])+'&limit=1':'&limit=500');
+  const r=await supabaseRest<LiveOrderRow[]>(env,query);
+  if(!r.ok||!Array.isArray(r.data))return json({ok:false,error:'Could not load live orders from database. Retry shortly.'},502,headers);
+  const orders=r.data.map(asCommerceOrder);
+  if(invoice){
+    const o=orders[0];
+    if(!o||!['paid','partially_refunded','refunded'].includes(o.status))return json({ok:false,error:'Receipt not available until payment is captured.'},404,headers);
+    const receipt:InvoiceRecord={id:o.invoiceNumber,invoiceNumber:o.invoiceNumber,orderId:o.id,userId:o.userId,customerName:o.customerName,customerEmail:o.customerEmail,customerPhone:o.customerPhone,merchantName:'NEToday Store',merchantLegalLine:'BorokFy Technologies · shop.netoday.in',merchantSupportEmail:'info@netoday.in',merchantGstin:null,subtotalPaise:o.subtotalPaise,discountPaise:o.discountPaise,taxPaise:o.taxPaise,taxRatePercent:o.taxRatePercent,totalPaise:o.totalPaise,currency:'INR',paymentReference:o.razorpayPaymentId||(o.totalPaise===0?'Free order':undefined),lineItems:o.items,status:o.status==='refunded'?'refunded':o.status==='partially_refunded'?'partially_refunded':'issued',issuedAt:o.paidAt||o.updatedAt};
+    return json({ok:true,invoice:receipt},200,headers);
+  }
+  if(url.pathname.endsWith('/export')){
+    const cell=(value:unknown)=>{let s=String(value??'');if(/^[=+@\-\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};
+    const rows=[['Order ID','Invoice','Customer','Email','Mobile','Products','Payment status','Fulfillment','Amount INR','Refunded INR','Payment ID','Created at'],...orders.map(o=>[o.id,o.invoiceNumber,o.customerName,o.customerEmail,o.customerPhone,o.items.map(i=>i.title).join('; '),o.status,o.fulfillmentStatus,(o.totalPaise/100).toFixed(2),(o.refundedPaise/100).toFixed(2),o.razorpayPaymentId||'',o.createdAt])];
+    return new Response(rows.map(row=>row.map(cell).join(',')).join('\r\n'),{headers:{...headers,'Content-Type':'text/csv; charset=utf-8'}});
+  }
+  const search=(url.searchParams.get('search')||'').trim().toLowerCase().slice(0,200),status=url.searchParams.get('status')||'all';
+  const filtered=orders.filter(o=>(status==='all'||o.status===status)&&(!search||[o.id,o.invoiceNumber,o.customerName,o.customerEmail,o.customerPhone,o.razorpayOrderId,o.razorpayPaymentId,...o.items.map(i=>i.title)].some(v=>String(v||'').toLowerCase().includes(search))));
+  const refundsRes=await supabaseRest<Row[]>(env,'refunds?mode=eq.live&select=id,order_id,razorpay_refund_id,amount_paise,reason,refund_reason,status,revoke_access,initiated_by_email,created_at&order=created_at.desc&limit=100');
+  const refunds=(refundsRes.data||[]).map(r=>({id:String(r.id),orderId:String(r.order_id),razorpayRefundId:r.razorpay_refund_id||undefined,amountPaise:Number(r.amount_paise||0),reason:String(r.refund_reason||r.reason||''),status:r.status==='processed'?'processed':r.status==='failed'?'failed':'requested',revokeAccess:r.revoke_access===true,initiatedByEmail:String(r.initiated_by_email||''),mode:'live',createdAt:r.created_at,updatedAt:r.created_at}));
+  return json({ok:true,orders:filtered,refunds,invoices:[],auditLogs:[],limited:r.data.length===500,refundError:refundsRes.ok?undefined:'Refund ledger unavailable. Retry shortly.'},200,headers);
+}
+
 export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json):Promise<Response|null> {
   const path=url.pathname, method=request.method.toUpperCase();
   const categoryRoute=path==='/api/admin/categories'||path.startsWith('/api/admin/categories/');
   const staffRoute=path==='/api/admin/staff'||path==='/api/admin/rbac/matrix'||path==='/api/admin/security/logs';
   const me=path==='/api/auth/me'&&method==='GET';
   const gatewayRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/payments/settings'||path==='/api/admin/payments/test-connection');
+  const orderRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/orders'||path==='/api/admin/orders/export'||/^\/api\/admin\/orders\/ORD-[a-f0-9]{32}\/invoice$/.test(path));
   const productRoute=productAdminRoute(path);
   const mediaRoute=mediaAdminRoute(path);
   const cmsRoute=cmsAdminRoute(path);
-  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute) return null;
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
+  if(orderRoute){
+    if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
+    if(method!=='GET')return json({ok:false,error:'Method not allowed.'},405);
+    try{return await handleLiveAdminOrders(env,url,json);}catch{return json({ok:false,error:'Could not load live orders. Retry shortly.'},502,{'Cache-Control':'no-store'});}
+  }
   if(gatewayRoute){
     if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403);
     if(path.endsWith('/test-connection')&&method==='POST')return testLiveGateway(env,json);
