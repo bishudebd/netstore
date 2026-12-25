@@ -91,6 +91,10 @@ export const AdminQuestionBankPanel: React.FC<{
   const [vHuman, setVHuman] = useState(false);
   const [vNotes, setVNotes] = useState('');
   const [rescoreReason, setRescoreReason] = useState('');
+  const [reviewBusy,setReviewBusy]=useState(false);
+  const [reviewError,setReviewError]=useState('');
+  const [batchIntent,setBatchIntent]=useState<{status:'verified'|'published';ids:string[]}|null>(null);
+  const [batchConfirmed,setBatchConfirmed]=useState(false);
 
   const loadMeta = useCallback(async () => {
     const meta = await adminFetchExamMeta();
@@ -104,7 +108,7 @@ export const AdminQuestionBankPanel: React.FC<{
     try {
       const res = await adminFetchQuestions({
         page,
-        pageSize: 20,
+        pageSize: 50,
         search,
         examCategoryId: catFilter,
         difficulty: diffFilter,
@@ -127,6 +131,8 @@ export const AdminQuestionBankPanel: React.FC<{
   useEffect(() => {
     void loadQuestions();
   }, [loadQuestions]);
+
+  useEffect(()=>{setSelectedIds([]);},[page,search,catFilter,diffFilter,statusFilter,subTab]);
 
   const flash = (kind: 'ok' | 'err', msg: string) => {
     setFeedback({ kind, msg });
@@ -224,6 +230,7 @@ export const AdminQuestionBankPanel: React.FC<{
   };
 
   const openVerify = (q: QuestionBankRecord) => {
+    setReviewError('');
     setVerifyTarget(q);
     setVAnswer(q.answerVerified);
     setVExpl(q.explanationVerified);
@@ -234,22 +241,13 @@ export const AdminQuestionBankPanel: React.FC<{
   };
 
   const submitVerify = async (status: ExamVerificationStatus) => {
-    if (!verifyTarget) return;
-    const res = await adminVerifyQuestion(verifyTarget.id, {
-      status,
-      answerVerified: vAnswer,
-      explanationVerified: vExpl,
-      sourceVerified: vSource,
-      factualReviewByHuman: vHuman,
-      reviewerNotes: vNotes,
-    });
-    if (!res.ok) {
-      flash('err', res.error || 'Verification update failed.');
-      return;
-    }
-    flash('ok', `Question ${verifyTarget.questionCode} marked "${status}".`);
-    setVerifyTarget(null);
-    await loadQuestions();
+    if (!verifyTarget||reviewBusy) return;
+    setReviewBusy(true);setReviewError('');
+    try{
+      const res=await adminVerifyQuestion(verifyTarget.id,{status,answerVerified:vAnswer,explanationVerified:vExpl,sourceVerified:vSource,factualReviewByHuman:vHuman,reviewerNotes:vNotes});
+      if(!res.ok){setReviewError(res.error||'Verification update failed.');return;}
+      flash('ok',`Question ${verifyTarget.questionCode} review saved.`);setVerifyTarget(null);await loadQuestions();
+    }catch{setReviewError('Could not connect to the review API. Please retry.');}finally{setReviewBusy(false);}
   };
 
   const submitRescore = async () => {
@@ -263,16 +261,18 @@ export const AdminQuestionBankPanel: React.FC<{
     setRescoreReason('');
   };
 
-  const handleBatchVerify = async (status: ExamVerificationStatus) => {
-    if (selectedIds.length === 0) return;
-    const res = await adminBatchVerifyQuestions(selectedIds, status, status === 'verified' || status === 'published');
-    if (!res.ok) {
-      flash('err', res.error || 'Batch update failed.');
-      return;
-    }
-    flash('ok', `Updated ${res.updated} question(s) to "${status}".`);
-    setSelectedIds([]);
-    await loadQuestions();
+  const openBatchVerify=(status:'verified'|'published')=>{
+    if(!selectedIds.length||reviewBusy)return;
+    setBatchConfirmed(false);setReviewError('');setBatchIntent({status,ids:[...selectedIds]});
+  };
+  const handleBatchVerify=async()=>{
+    if(!batchIntent||reviewBusy)return;
+    setReviewBusy(true);setReviewError('');
+    try{
+      const res=await adminBatchVerifyQuestions(batchIntent.ids,batchIntent.status,batchConfirmed);
+      if(!res.ok){setReviewError(res.error||'Batch update failed.');return;}
+      flash('ok',`Updated ${res.updated} question(s).`);setBatchIntent(null);setSelectedIds([]);await loadQuestions();
+    }catch{setReviewError('Could not connect to the batch review API. Please retry.');}finally{setReviewBusy(false);}
   };
 
   const exportCsv = () => {
@@ -481,8 +481,8 @@ export const AdminQuestionBankPanel: React.FC<{
             <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-4 py-2.5 text-xs">
               <span className="font-semibold">{selectedIds.length} selected</span>
               <div className="flex gap-2">
-                <button type="button" onClick={() => handleBatchVerify('verified')} className="bg-blue-700 px-3 py-1.5 font-semibold text-white">Batch Verify (Human Approved)</button>
-                <button type="button" onClick={() => handleBatchVerify('published')} className="bg-emerald-700 px-3 py-1.5 font-semibold text-white">Batch Publish</button>
+                <button type="button" onClick={() => openBatchVerify('verified')} className="bg-blue-700 px-3 py-1.5 font-semibold text-white">Batch Verify (Human Approved)</button>
+                <button type="button" onClick={() => openBatchVerify('published')} className="bg-emerald-700 px-3 py-1.5 font-semibold text-white">Batch Publish</button>
                 <button type="button" onClick={() => setSelectedIds([])} className="border px-3 py-1.5">Clear</button>
               </div>
             </div>
@@ -672,15 +672,29 @@ export const AdminQuestionBankPanel: React.FC<{
       )}
 
       {/* VERIFICATION & AUDITED RESCORE MODAL */}
+      {batchIntent&&(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="Confirm batch question review">
+          <div className="w-full max-w-lg space-y-4 rounded-xl border bg-white p-5 text-[#0B132B] dark:bg-[#0E1833] dark:text-white">
+            <h3 className="text-lg font-semibold">{batchIntent.status==='published'?'Batch Publish':'Batch Verify'} {batchIntent.ids.length} question(s)</h3>
+            <p className="text-sm text-[#64748B] dark:text-slate-300">Review the selected questions first. This will update their status and record your review in the audit log.</p>
+            <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1" checked={batchConfirmed} disabled={reviewBusy} onChange={e=>setBatchConfirmed(e.target.checked)}/> I confirm I have checked the answer keys and factual content of every selected question.</label>
+            {reviewError&&<p role="alert" className="rounded border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">{reviewError}</p>}
+            <div className="flex flex-wrap justify-end gap-2"><button type="button" disabled={reviewBusy} onClick={()=>{setBatchIntent(null);setReviewError('');}} className="rounded border px-4 py-2 text-sm">Cancel</button><button type="button" disabled={reviewBusy} onClick={handleBatchVerify} className="rounded bg-[#0B132B] px-4 py-2 text-sm font-semibold text-white dark:bg-[#D4AF37] dark:text-[#0B132B] disabled:opacity-50">{reviewBusy?'Saving…':batchIntent.status==='published'?'Confirm Publish':'Confirm Verify'}</button></div>
+          </div>
+        </div>
+      )}
       {verifyTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto border border-[#0B132B]/20 bg-white p-6 dark:border-white/20 dark:bg-[#0E1833] space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-editorial text-lg font-semibold">Verify {verifyTarget.questionCode}</h3>
-              <button type="button" onClick={() => setVerifyTarget(null)}><X className="h-5 w-5" /></button>
+              <button type="button" disabled={reviewBusy} onClick={() => setVerifyTarget(null)}><X className="h-5 w-5" /></button>
             </div>
             <div className="border bg-[#FAF9F6] p-3 text-xs dark:bg-[#0B132B]">
-              <p className="font-medium">{verifyTarget.questionText}</p>
+              <p className="font-medium whitespace-pre-wrap">{verifyTarget.questionText}</p>
+              {verifyTarget.passageText&&<p className="mt-2 whitespace-pre-wrap">{verifyTarget.passageText}</p>}
+              {verifyTarget.questionImageUrl&&<img src={verifyTarget.questionImageUrl} alt="Question visual" className="mt-2 max-h-36 object-contain"/>}
+              {verifyTarget.questionType==='numerical'?<p className="mt-2 font-semibold">Answer: {verifyTarget.numericalAnswer??'Missing'}</p>:<ul className="mt-2 space-y-1">{(verifyTarget.options||[]).map(o=><li key={o.id} className={o.isCorrect?'font-semibold text-emerald-700 dark:text-emerald-300':'text-[#64748B]'}>{String.fromCharCode(65+o.index)}. {o.text}{o.isCorrect?' — Answer key':''}{o.imageUrl&&<img src={o.imageUrl} alt={`Option ${String.fromCharCode(65+o.index)}`} className="max-h-24 object-contain"/>}</li>)}</ul>}
               <p className="mt-1 text-[#64748B]">Explanation: {verifyTarget.explanation || 'Missing'}</p>
               <p className="mt-0.5 text-[#64748B]">Source: {verifyTarget.sourceReference || 'Not cited'}</p>
             </div>
@@ -692,11 +706,12 @@ export const AdminQuestionBankPanel: React.FC<{
                 <input type="checkbox" checked={vHuman} onChange={(e) => setVHuman(e.target.checked)} /> I confirm human factual review (required for Verified / Published)
               </label>
             </div>
-            <textarea rows={2} placeholder="Reviewer notes..." value={vNotes} onChange={(e) => setVNotes(e.target.value)} className="w-full border p-2 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
+            {reviewError&&<p role="alert" className="border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">{reviewError}</p>}
+            <textarea rows={2} maxLength={3000} placeholder="Reviewer notes..." value={vNotes} onChange={(e) => setVNotes(e.target.value)} className="w-full border p-2 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => submitVerify('verified')} className="bg-blue-700 px-3 py-2 text-xs font-semibold text-white">Approve (Verified)</button>
-              <button type="button" onClick={() => submitVerify('published')} className="bg-emerald-700 px-3 py-2 text-xs font-semibold text-white">Publish</button>
-              <button type="button" onClick={() => submitVerify('rejected')} className="bg-rose-700 px-3 py-2 text-xs font-semibold text-white">Reject / Request Fix</button>
+              <button type="button" disabled={reviewBusy} onClick={() => submitVerify('verified')} className="bg-blue-700 px-3 py-2 text-xs font-semibold text-white">Approve (Verified)</button>
+              <button type="button" disabled={reviewBusy} onClick={() => submitVerify('published')} className="bg-emerald-700 px-3 py-2 text-xs font-semibold text-white">Publish</button>
+              <button type="button" disabled={reviewBusy} onClick={() => submitVerify('rejected')} className="bg-rose-700 px-3 py-2 text-xs font-semibold text-white">Reject / Request Fix</button>
             </div>
             <div className="border-t pt-3 space-y-2">
               <p className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
