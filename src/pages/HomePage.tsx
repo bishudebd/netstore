@@ -167,8 +167,8 @@ export const HomePage: React.FC = () => {
 
           if (section.type === 'benefits') {
             return (
-              <section key={section.id} className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 -mt-6 sm:-mt-10 relative z-10">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <section key={section.id} className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 -mt-6 sm:-mt-10 relative z-10 max-sm:mb-3!">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
                   {[
                     { icon: Zap, title: 'Instant PDF Delivery', desc: 'Short-lived signed download links unlock inside your library right after verified payment.' },
                     { icon: ShieldCheck, title: 'Secure Payment', desc: 'Server-validated INR pricing with Razorpay HMAC signature verification.' },
@@ -179,7 +179,7 @@ export const HomePage: React.FC = () => {
                     return (
                       <div
                         key={item.title}
-                        className="flex items-start gap-3.5 rounded-xl border border-[#101828]/10 bg-[#FFFFFF] p-5 shadow-[0_10px_28px_-16px_rgba(7,20,38,0.16)] dark:border-white/10 dark:bg-[#102B50]/85"
+                        className="flex items-start gap-2.5 sm:gap-3.5 rounded-xl border border-[#101828]/10 bg-[#FFFFFF] p-3 sm:p-5 shadow-[0_10px_28px_-16px_rgba(7,20,38,0.16)] dark:border-white/10 dark:bg-[#102B50]/85"
                       >
                         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#071426] text-[#F9D978] dark:bg-[#E8B73E] dark:text-[#071426]">
                           <Icon className="h-5 w-5" strokeWidth={1.9} />
@@ -188,7 +188,7 @@ export const HomePage: React.FC = () => {
                           <h2 className="font-editorial text-sm font-bold text-[#101828] dark:text-[#FFFFFF]">
                             {item.title}
                           </h2>
-                          <p className="mt-1 text-xs leading-relaxed text-[#667085] dark:text-[#CBD5E1]">
+                          <p className="mt-0.5 sm:mt-1 text-xs leading-relaxed text-[#667085] dark:text-[#CBD5E1]">
                             {item.desc}
                           </p>
                         </div>
