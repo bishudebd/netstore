@@ -70,13 +70,13 @@ export const HomePage: React.FC = () => {
             return (
               <section
                 key={section.id}
-                className="relative overflow-hidden bg-gradient-to-br from-[#071426] via-[#0A1F3B] to-[#102B50] text-[#FFFFFF]"
+                className="relative overflow-hidden bg-gradient-to-br from-[#071426] via-[#0A1F3B] to-[#102B50] text-[#FFFFFF] max-sm:mb-8!"
               >
                 <div
                   className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-[#E8B73E]/10 blur-3xl"
                   aria-hidden="true"
                 />
-                <div className="mx-auto max-w-7xl px-4 pt-3 pb-12 sm:px-6 sm:py-16 lg:px-8 lg:py-20">
+                <div className="mx-auto max-w-7xl px-4 pt-3 pb-4 sm:px-6 sm:py-16 lg:px-8 lg:py-20">
                   <div className="grid grid-cols-1 items-center gap-4 sm:gap-10 lg:grid-cols-12 lg:gap-12">
                     <div className="flex flex-col gap-5 lg:col-span-6">
                       <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F9D978]">
@@ -142,7 +142,7 @@ export const HomePage: React.FC = () => {
                       </p>
                     </div>
 
-                    <div className="lg:col-span-6">
+                    <div className="hidden sm:block lg:col-span-6">
                       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-[#E8B73E]/30 bg-[#071426] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.6)]">
                         <img
                           src={safeImg || HERO_IMAGE_SM}
