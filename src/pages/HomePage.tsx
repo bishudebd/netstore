@@ -24,11 +24,9 @@ import { CmsSectionRenderer } from '../components/CmsSectionRenderer';
 import { isSafeHrefOrUrl, type SiteSection } from '../shared/siteBuilder';
 
 export const HomePage: React.FC = () => {
-  const { products, categories, mockTests, blogArticles, siteConfig, navigate, addToCart, notify } = useStore();
+  const { products, categories, mockTests, blogArticles, siteConfig, navigate, addToCart } = useStore();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [activeTab, setActiveTab] = useState<'featured' | 'bestsellers' | 'latest'>('featured');
-  const [dispatchEmail, setDispatchEmail] = useState('');
-  const [dispatchConsent, setDispatchConsent] = useState(false);
 
   const published = products.filter((p) => p.status === 'published');
   const displayProducts =
@@ -43,17 +41,6 @@ export const HomePage: React.FC = () => {
   const popularCategories = categories.filter((c) => c.status === 'active').slice(0, 8);
   const latestArticles = blogArticles.slice(0, 3);
 
-  const handleDispatch = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!dispatchEmail.trim() || !dispatchConsent) {
-      notify('Enter your email and confirm consent to receive release notices.', 'error');
-      return;
-    }
-    if (IS_PRODUCTION_STORE) { notify('Email subscriptions are not available yet.', 'info'); return; }
-    notify('Added to the NEToday Study Dispatch (Demo Mode — no emails sent).', 'success');
-    setDispatchEmail('');
-    setDispatchConsent(false);
-  };
 
   return (
     <div className="space-y-14 sm:space-y-20">
@@ -503,7 +490,7 @@ export const HomePage: React.FC = () => {
                     </AppLink>
                   </div>
 
-                  <div className="lg:col-span-7 space-y-10">
+                  <div className="lg:col-span-7">
                     <div>
                       <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#8A6208] dark:text-[#F9D978]">
                         Reader Information
@@ -538,41 +525,6 @@ export const HomePage: React.FC = () => {
                           );
                         })}
                       </div>
-                    </div>
-
-                    <div className="rounded-xl border border-[#101828]/10 bg-white p-7 shadow-[0_2px_10px_-6px_rgba(7,20,38,0.08)] dark:border-white/10 dark:bg-[#102B50]/65">
-                      <h3 className="font-editorial text-xl font-extrabold text-[#101828] dark:text-[#FFFFFF]">
-                        Receive the Study Dispatch
-                      </h3>
-                      <p className="mt-1.5 text-sm text-[#667085] dark:text-[#CBD5E1]">
-                        Release alerts when new verified exam guides, mock sets, and free revision planners are published.
-                      </p>
-                      <form onSubmit={handleDispatch} className="mt-5 space-y-3">
-                        <div className="flex flex-col gap-3 sm:flex-row">
-                          <input
-                            type="email"
-                            value={dispatchEmail}
-                            onChange={(e) => setDispatchEmail(e.target.value)}
-                            placeholder="Enter your email address"
-                            className="flex-1 rounded-md border border-[#101828]/20 bg-[#F7F8FC] px-4 py-2.5 text-sm text-[#101828] placeholder:text-[#667085] focus:border-[#E8B73E] focus:outline-none dark:border-white/20 dark:bg-[#071426] dark:text-[#FFFFFF]"
-                          />
-                          <button
-                            type="submit"
-                            className="btn-gold-gradient rounded-md px-6 py-2.5 text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            Join Dispatch
-                          </button>
-                        </div>
-                        <label className="flex items-center gap-2 text-xs text-[#667085] dark:text-[#CBD5E1]">
-                          <input
-                            type="checkbox"
-                            checked={dispatchConsent}
-                            onChange={(e) => setDispatchConsent(e.target.checked)}
-                            className="accent-[#071426] dark:accent-[#E8B73E]"
-                          />
-                          <span>I consent to receive occasional exam study updates. Unsubscribe anytime.</span>
-                        </label>
-                      </form>
                     </div>
                   </div>
                 </div>
