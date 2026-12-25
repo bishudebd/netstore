@@ -422,10 +422,10 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
         <span className="truncate font-medium text-[#0B132B] dark:text-[#FAF9F6]">{product.title}</span>
       </nav>
 
-      <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
+      <div className="grid grid-cols-1 gap-3 sm:gap-10 lg:grid-cols-12 lg:gap-12">
         {/* Left: Sticky Cover Art */}
         <div className="lg:col-span-5">
-          <div className="lg:sticky lg:top-24 border border-[#0B132B]/10 bg-white px-5 py-3 sm:py-5 dark:border-white/10 dark:bg-[#0E1833]">
+          <div className="lg:sticky lg:top-24 border border-[#0B132B]/10 bg-white px-5 py-2 sm:py-5 dark:border-white/10 dark:bg-[#0E1833]">
             <ProductCover
               product={product}
               priority
@@ -435,17 +435,17 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
         </div>
 
         {/* Right: Contiguous Purchase Module */}
-        <div className="space-y-4 sm:space-y-8 lg:col-span-7">
+        <div className="space-y-3 sm:space-y-8 lg:col-span-7">
           <div>
             <p className="text-xs font-medium tracking-[0.12em] text-[#8C6D14] dark:text-[#D4AF37]">
               {categoryName} · {product.fileFormat} · Edition {product.version.replace('-demo', '')}
             </p>
-            <h1 className="font-editorial mt-2 text-3xl font-semibold leading-tight tracking-tight text-[#0B132B] sm:text-4xl dark:text-[#FAF9F6]">
+            <h1 className="font-editorial mt-1 text-3xl font-semibold leading-tight sm:mt-2 tracking-tight text-[#0B132B] sm:text-4xl dark:text-[#FAF9F6]">
               {product.title}
             </h1>
           </div>
 
-          <div className="border border-[#0B132B]/12 bg-white p-4 sm:p-6 space-y-4 sm:space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
+          <div className="border border-[#0B132B]/12 bg-white p-3 sm:p-6 space-y-2.5 sm:space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
             <div className="flex flex-wrap items-baseline gap-3 tabular-nums">
               <span
                 className={`font-editorial text-3xl font-semibold ${
@@ -488,14 +488,14 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
               </a>
             </div>
 
-            <div className="flex items-start gap-2.5 border-t border-[#0B132B]/8 pt-4 text-xs text-[#64748B] dark:border-white/10 dark:text-[#94A3B8]">
+            <div className="flex items-start gap-2.5 border-t border-[#0B132B]/8 pt-2.5 sm:pt-4 text-xs text-[#64748B] dark:border-white/10 dark:text-[#94A3B8]">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#059669] dark:text-emerald-400" />
               <span>Preview the original first page for free. {product.isFree ? 'Get the free PDF to access all pages.' : 'Purchase this edition to unlock the complete PDF in your library.'}</span>
             </div>
           </div>
 
           {/* Edition Specifications */}
-          <div className="grid grid-cols-2 gap-6 border-y border-[#0B132B]/10 py-5 text-sm sm:grid-cols-4 dark:border-white/10">
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-y border-[#0B132B]/10 py-2.5 text-sm sm:grid-cols-4 sm:gap-6 sm:py-5 dark:border-white/10">
             <div>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Pages</p>
               <p className="mt-1 font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">{product.pages}</p>
@@ -518,7 +518,7 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
             <h2 id="product-description" className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
               Product Description
             </h2>
-            <p className="mt-3 whitespace-pre-line text-base leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
+            <p className="mt-2 sm:mt-3 whitespace-pre-line text-base leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
               {product.fullDescription}
             </p>
           </section>
@@ -528,7 +528,7 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
             <h2 className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
               Syllabus &amp; Contents
             </h2>
-            <ul className="mt-4 divide-y divide-[#0B132B]/10 border-y border-[#0B132B]/10 text-sm dark:divide-white/10 dark:border-white/10">
+            <ul className="mt-2 sm:mt-4 divide-y divide-[#0B132B]/10 border-y border-[#0B132B]/10 text-sm dark:divide-white/10 dark:border-white/10">
               {product.tableOfContents.map((chapter) => (
                 <li key={chapter} className="py-3.5 text-[#0B132B]/85 dark:text-[#E6DFCE]">
                   {chapter}
@@ -567,7 +567,7 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
             </div>
           )}
           {/* Product FAQ */}
-          <div className="rounded-xl border border-[#101828]/10 bg-white p-6 space-y-4 dark:border-white/10 dark:bg-[#102B50]/65">
+          <div className="rounded-xl border border-[#101828]/10 bg-white p-4 sm:p-6 space-y-3 sm:space-y-4 dark:border-white/10 dark:bg-[#102B50]/65">
             <h2 className="font-editorial text-xl font-bold text-[#101828] dark:text-[#FFFFFF]">
               Delivery &amp; Edition FAQ
             </h2>
@@ -596,14 +596,14 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
       </div>
 
       {/* Related Editions */}
-      <section className="mt-20">
+      <section className="mt-6 sm:mt-20">
         <p className="text-xs font-medium tracking-[0.12em] text-[#8C6D14] dark:text-[#D4AF37]">
           Continue Reading
         </p>
         <h2 className="font-editorial mt-1 text-3xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
           Related Editions
         </h2>
-        <div className="mt-6 sm:mt-8 grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 lg:gap-8">
+        <div className="mt-3 sm:mt-8 grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 lg:gap-8">
           {related.map((p) => (
             <ProductCard key={p.id} product={p} />
           ))}
