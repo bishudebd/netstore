@@ -438,7 +438,7 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
         </div>
 
         {/* Right: Contiguous Purchase Module */}
-        <div className="space-y-8 lg:col-span-7">
+        <div className="space-y-4 sm:space-y-8 lg:col-span-7">
           <div>
             <p className="text-xs font-medium tracking-[0.12em] text-[#8C6D14] dark:text-[#D4AF37]">
               {categoryName} · {product.fileFormat} · Edition {product.version.replace('-demo', '')}
@@ -446,12 +446,9 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
             <h1 className="font-editorial mt-2 text-3xl font-semibold leading-tight tracking-tight text-[#0B132B] sm:text-4xl dark:text-[#FAF9F6]">
               {product.title}
             </h1>
-            <p className="mt-4 text-base leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
-              {product.fullDescription}
-            </p>
           </div>
 
-          <div className="border border-[#0B132B]/12 bg-white p-6 space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
+          <div className="border border-[#0B132B]/12 bg-white p-4 sm:p-6 space-y-4 sm:space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
             <div className="flex flex-wrap items-baseline gap-3 tabular-nums">
               <span
                 className={`font-editorial text-3xl font-semibold ${
@@ -519,6 +516,15 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
               <span>Preview the original first page for free. {product.isFree ? 'Get the free PDF to access all pages.' : 'Purchase this edition to unlock the complete PDF in your library.'}</span>
             </div>
           </div>
+
+          <section aria-labelledby="product-description">
+            <h2 id="product-description" className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+              Product Description
+            </h2>
+            <p className="mt-3 whitespace-pre-line text-base leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
+              {product.fullDescription}
+            </p>
+          </section>
 
           {/* Edition Specifications */}
           <div className="grid grid-cols-2 gap-6 border-y border-[#0B132B]/10 py-5 text-sm sm:grid-cols-4 dark:border-white/10">
