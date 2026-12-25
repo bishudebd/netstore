@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CreditCard,
   ShieldCheck,
@@ -50,7 +50,7 @@ import type {
   RevenueAnalyticsSummary,
   WebhookEventRecord,
 } from '../shared/commerce';
-import { useStore } from '../context/StoreContext';
+import { IS_PRODUCTION_STORE, useStore } from '../context/StoreContext';
 import { InvoiceModal } from './InvoiceModal';
 
 export type PaymentsPanelTab =
@@ -104,6 +104,10 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
 
   // Data state
   const [orders, setOrders] = useState<CommerceOrder[]>([]);
+  const [orderError,setOrderError]=useState('');
+  const [refundError,setRefundError]=useState('');
+  const [ordersLimited,setOrdersLimited]=useState(false);
+  const orderRequest=useRef(0);
   const [refunds, setRefunds] = useState<RefundRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<FinancialAuditLogRecord[]>([]);
   const [orderSearch, setOrderSearch] = useState('');
@@ -156,42 +160,53 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
   const [cExpiry, setCExpiry] = useState('');
 
   const loadAll = useCallback(async () => {
+    const request=++orderRequest.current;
     setLoading(true);
     try {
-      const [ordRes, setRes, cpnRes, whRes, jobRes, anRes] = await Promise.all([
-        fetchAdminOrders({ search: orderSearch, status: orderStatusFilter }, actorEmail),
-        fetchAdminGatewaySettings(actorEmail),
-        fetchAdminCoupons(actorEmail),
-        fetchAdminWebhookEvents(actorEmail),
-        fetchAdminFulfillmentJobs(actorEmail),
-        fetchAdminRevenueAnalytics({ from: dateFrom || undefined, to: dateTo || undefined }, actorEmail),
-      ]);
-      if (ordRes.ok) {
+      const ordRes=await fetchAdminOrders({ search: orderSearch, status: orderStatusFilter }, actorEmail).catch(()=>null);
+      if(request!==orderRequest.current)return;
+      if(ordRes?.ok){
         setOrders(ordRes.orders);
         setRefunds(ordRes.refunds);
         setAuditLogs(ordRes.auditLogs);
+        setOrdersLimited(Boolean(ordRes.limited));
+        setOrderError('');
+        setRefundError(ordRes.refundError||'');
+      }else{
+        setOrders([]);
+        setRefunds([]);
+        setOrderError(ordRes?.error||'Could not load orders. Check your connection and refresh.');
       }
-      if (setRes.ok && setRes.settings) {
+      // The live order ledger must not depend on unrelated, legacy admin requests.
+      if(IS_PRODUCTION_STORE && tab==='orders')return;
+      const [setRes, cpnRes, whRes, jobRes, anRes] = await Promise.all([
+        fetchAdminGatewaySettings(actorEmail).catch(()=>null),
+        fetchAdminCoupons(actorEmail).catch(()=>null),
+        fetchAdminWebhookEvents(actorEmail).catch(()=>null),
+        fetchAdminFulfillmentJobs(actorEmail).catch(()=>null),
+        fetchAdminRevenueAnalytics({ from: dateFrom || undefined, to: dateTo || undefined }, actorEmail).catch(()=>null),
+      ]);
+      if(request!==orderRequest.current)return;
+      if (setRes?.ok && setRes.settings) {
         setSettings(setRes.settings);
         setSecretsStatus(setRes.secretsStatus || null);
         setLastTx(setRes.lastSuccessfulTransaction || null);
         setNotifications(setRes.recentNotifications || []);
       }
-      if (cpnRes.ok) {
-        setCoupons(cpnRes.coupons);
-        setRedemptions(cpnRes.redemptions);
-      }
-      if (whRes.ok) setWebhooks(whRes.events);
-      if (jobRes.ok) setJobs(jobRes.jobs);
-      if (anRes.ok && anRes.analytics) setAnalytics(anRes.analytics);
+      if (cpnRes?.ok) { setCoupons(cpnRes.coupons); setRedemptions(cpnRes.redemptions); }
+      if (whRes?.ok) setWebhooks(whRes.events);
+      if (jobRes?.ok) setJobs(jobRes.jobs);
+      if (anRes?.ok && anRes.analytics) setAnalytics(anRes.analytics);
     } finally {
-      setLoading(false);
+      if(request===orderRequest.current)setLoading(false);
     }
-  }, [actorEmail, orderSearch, orderStatusFilter, dateFrom, dateTo]);
+  }, [actorEmail, orderSearch, orderStatusFilter, dateFrom, dateTo, tab]);
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+    const timer=IS_PRODUCTION_STORE&&tab==='orders'?window.setInterval(()=>{if(!document.hidden)void loadAll();},30000):undefined;
+    return ()=>{if(timer!==undefined)window.clearInterval(timer);orderRequest.current++;};
+  }, [loadAll,tab]);
 
   const handleSaveSettings = async (patch: Partial<GatewaySettingsState>) => {
     const res = await updateAdminGatewaySettings(patch, actorEmail);
@@ -350,14 +365,14 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
           </h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          {!IS_PRODUCTION_STORE&&(<button
             type="button"
             onClick={() => setShowCompModal(true)}
             className="inline-flex items-center gap-1.5 border border-[#0B132B]/20 bg-white px-3.5 py-2 text-xs font-semibold text-[#0B132B] hover:border-[#D4AF37] dark:border-white/20 dark:bg-[#0E1833] dark:text-[#FAF9F6]"
           >
             <Gift className="h-3.5 w-3.5" />
             <span>Complimentary Grant</span>
-          </button>
+          </button>)}
           <button
             type="button"
             onClick={() => void loadAll()}
@@ -411,6 +426,8 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
               >
                 <option value="all">All statuses</option>
                 <option value="pending">Pending</option>
+                <option value="processing">Authorized / Processing</option>
+                <option value="cancelled">Cancelled</option>
                 <option value="paid">Paid</option>
                 <option value="failed">Failed</option>
                 <option value="partially_refunded">Partially Refunded</option>
@@ -427,6 +444,10 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
             </button>
           </div>
 
+          {orderError&&<p role="alert" className="border border-rose-300 p-3 text-sm text-rose-700 dark:text-rose-300">{orderError}</p>}
+          {refundError&&<p role="status" className="text-xs text-amber-700">{refundError}</p>}
+          {ordersLimited&&<p className="text-xs text-[#64748B]">Showing the latest 500 orders. Search and export apply to these records.</p>}
+          {IS_PRODUCTION_STORE&&<p className="text-xs text-[#64748B]">Live orders refresh every 30 seconds. Payment changes and refunds are managed separately in Razorpay.</p>}
           <div className="overflow-x-auto border border-[#0B132B]/10 bg-white dark:border-white/10 dark:bg-[#0E1833]">
             <table className="w-full min-w-[820px] text-left text-xs">
               <thead className="border-b border-[#0B132B]/10 bg-[#FAF9F6] text-[#64748B] dark:border-white/10 dark:bg-[#0B132B]">
@@ -443,7 +464,7 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
                 {orders.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-10 text-center text-[#64748B]">
-                      No orders recorded yet. Complete a test checkout or complimentary grant to see records here.
+                      {orderError?'Order list unavailable. Refresh to retry.':loading?'Loading live orders…':orderSearch||orderStatusFilter!=='all'?'No orders match your filters.':'No orders recorded yet.'}
                     </td>
                   </tr>
                 ) : (
@@ -452,10 +473,13 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
                       <td className="px-4 py-3 font-mono">
                         <p className="font-semibold text-[#0B132B] dark:text-[#FAF9F6]">{o.id}</p>
                         <p className="text-[11px] text-[#64748B]">{o.invoiceNumber} · {o.paymentMode}</p>
+                        <p className="text-[11px] text-[#64748B]">{new Date(o.createdAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}</p>
+                        <p className="mt-1 max-w-[240px] whitespace-normal font-sans text-[11px]">{o.items.map(i=>i.title).join(', ')}</p>
                       </td>
                       <td className="px-4 py-3">
                         <p className="font-medium text-[#0B132B] dark:text-[#FAF9F6]">{o.customerName}</p>
                         <p className="text-[11px] text-[#64748B]">{o.customerEmail}</p>
+                        <p className="text-[11px] text-[#64748B]">{o.customerPhone}</p>
                       </td>
                       <td className="px-4 py-3">
                         <span className={`inline-block px-2 py-0.5 text-[11px] font-semibold capitalize ${statusBadgeClass(o.status)}`}>
@@ -487,7 +511,7 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
                           >
                             Invoice
                           </button>
-                          <button
+                          {!IS_PRODUCTION_STORE&&(<button
                             type="button"
                             onClick={() => {
                               setReconcileTarget(o);
@@ -496,8 +520,8 @@ export const AdminPaymentsPanel: React.FC<{ initialTab?: PaymentsPanelTab }> = (
                             className="font-semibold text-sky-700 hover:underline dark:text-sky-400"
                           >
                             Verify
-                          </button>
-                          {(o.status === 'paid' || o.status === 'partially_refunded') && o.totalPaise > o.refundedPaise && (
+                          </button>)}
+                          {!IS_PRODUCTION_STORE && (o.status === 'paid' || o.status === 'partially_refunded') && o.totalPaise > o.refundedPaise && (
                             <button
                               type="button"
                               onClick={() => {
