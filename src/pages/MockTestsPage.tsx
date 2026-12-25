@@ -236,6 +236,8 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
   }>>({});
   const autoSubmitFired = useRef(false);
   const saveQueue=useRef<Promise<void>>(Promise.resolve());
+  const responseRef=useRef<typeof responses>({});
+  const navigating=useRef(false);
   const unsaved=useRef(new Map<string,{selectedOptionIndices:number[];numericalResponse?:number|null;status:QuestionPaletteStatus}>());
   const submitting=useRef(false);
   const deadline=useRef(0);
@@ -298,6 +300,7 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
     if (att.questions[0] && map[att.questions[0].questionId].status === 'not_visited') {
       map[att.questions[0].questionId].status = 'unanswered';
     }
+    responseRef.current=map;
     setResponses(map);
     setCurrentIdx(0);
     autoSubmitFired.current = false;
@@ -325,10 +328,10 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
   };
 
   const persistResponse = useCallback(async(qId:string,next:{selectedOptionIndices:number[];numericalResponse?:number|null;status:QuestionPaletteStatus})=>{
-    if(!attempt||submitting.current||performance.now()>=deadline.current)return;
-    setResponses(prev=>({...prev,[qId]:next}));unsaved.current.set(qId,next);
+    if(!attempt||submitting.current||performance.now()>=deadline.current)return false;
+    responseRef.current={...responseRef.current,[qId]:next};setResponses(responseRef.current);unsaved.current.set(qId,next);
     const job=async()=>{try{const res=await saveAttemptResponse(attempt.id,userIdentity,{questionId:qId,...next});if(!res.ok)throw Error(res.error||'Save failed');if(unsaved.current.get(qId)===next)unsaved.current.delete(qId);setNetworkOffline(unsaved.current.size>0);}catch{setNetworkOffline(true);}};
-    saveQueue.current=saveQueue.current.then(job,job);await saveQueue.current;
+    saveQueue.current=saveQueue.current.then(job,job);await saveQueue.current;return !unsaved.current.has(qId);
   },[attempt,userIdentity]);
   const handleFinalSubmit=useCallback(async()=>{
     if(!attempt||submitting.current)return;submitting.current=true;setConfirmSubmit(false);setErrorMsg('');
@@ -354,6 +357,7 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
     return () => window.clearInterval(timer);
   }, [phase, attempt, handleFinalSubmit]);
 
+  useEffect(()=>{if(phase!=='exam')return;const before=(event:BeforeUnloadEvent)=>{if(unsaved.current.size){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',before);return()=>window.removeEventListener('beforeunload',before);},[phase]);
   const toggleFullscreen = async () => {
     try {
       if (!document.fullscreenElement) {
@@ -433,7 +437,7 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
       if (idx < 0 || idx >= questions.length) return;
       const targetQ = questions[idx];
       setCurrentIdx(idx);
-      const existing = responses[targetQ.questionId];
+      const existing = responseRef.current[targetQ.questionId];
       if (!existing || existing.status === 'not_visited') {
         void persistResponse(targetQ.questionId, { selectedOptionIndices: [], numericalResponse: null, status: 'unanswered' });
       }
@@ -567,12 +571,10 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    void persistResponse(currentQ.questionId, {
-                      ...currentResp,
-                      status: hasAnswer ? 'answered_review' : 'marked_review',
-                    });
-                    goToQuestion(Math.min(questions.length - 1, currentIdx + 1));
+                  onClick={async () => {
+                    if(navigating.current)return;navigating.current=true;
+                    try{const latest=responseRef.current[currentQ.questionId]||currentResp;const answered=latest.selectedOptionIndices.length>0||latest.numericalResponse!=null;
+                    if(await persistResponse(currentQ.questionId,{...latest,status:answered?'answered_review':'marked_review'}))goToQuestion(Math.min(questions.length-1,currentIdx+1));}finally{navigating.current=false;}
                   }}
                   className="inline-flex items-center gap-1 border border-purple-500 px-3 py-2 text-xs font-semibold text-purple-800 dark:text-purple-200"
                 >
@@ -605,12 +607,10 @@ export const MockTestRunnerPage: React.FC<{ slug: string }> = ({ slug }) => {
                 )}
                 <button
                   type="button"
-                  onClick={() => {
-                    void persistResponse(currentQ.questionId, {
-                      ...currentResp,
-                      status: hasAnswer ? 'answered' : 'unanswered',
-                    });
-                    if (currentIdx < questions.length - 1) goToQuestion(currentIdx + 1);
+                  onClick={async () => {
+                    if(navigating.current)return;navigating.current=true;
+                    try{const latest=responseRef.current[currentQ.questionId]||currentResp;const answered=latest.selectedOptionIndices.length>0||latest.numericalResponse!=null;
+                    if(await persistResponse(currentQ.questionId,{...latest,status:answered?'answered':'unanswered'})&&currentIdx<questions.length-1)goToQuestion(currentIdx+1);}finally{navigating.current=false;}
                   }}
                   className="inline-flex items-center gap-1 bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]"
                 >
