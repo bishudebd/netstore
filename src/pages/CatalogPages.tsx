@@ -469,11 +469,11 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
               Price in INR · Private signed PDF delivery ({product.downloadLimit} downloads, {product.accessDurationDays} days access)
             </p>
 
-            <div className="flex flex-wrap gap-3">
+            <div className="grid grid-cols-2 gap-2 sm:gap-3">
               <button
                 type="button"
                 onClick={() => buyNow(product.id)}
-                className="btn-gold-gradient flex min-h-[46px] w-full items-center justify-center gap-2 rounded-md px-6 py-3 text-sm font-bold cursor-pointer"
+                className="btn-gold-gradient flex min-h-[46px] w-full items-center justify-center gap-2 rounded-md px-2 py-3 sm:px-6 text-sm font-bold cursor-pointer"
               >
                 <span>{product.isFree ? 'Get Free PDF' : 'Buy Now'}</span>
               </button>
@@ -481,10 +481,10 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
                 href={`/api/products/${encodeURIComponent(product.id)}/sample`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex min-h-[46px] w-full items-center justify-center gap-2 border border-[#0B132B]/25 px-5 py-3 text-sm font-semibold text-[#0B132B] transition-colors hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
+                className="flex min-h-[46px] w-full items-center justify-center gap-1.5 border border-[#0B132B]/25 px-2 py-3 sm:gap-2 sm:px-5 text-sm font-semibold text-[#0B132B] transition-colors hover:border-[#D4AF37] dark:border-white/25 dark:text-[#FAF9F6]"
               >
-                <Download className="h-4 w-4" />
-                <span>Sample PDF (1 page)</span>
+                <Download className="h-4 w-4 shrink-0" />
+                <span>Sample PDF</span>
               </a>
             </div>
 
