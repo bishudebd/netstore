@@ -28,11 +28,14 @@ async function adminHeaders(): Promise<Record<string,string>> {
   return headers;
 }
 
-function studentHeaders(userId?: string, userEmail?: string, displayName?: string): Record<string, string> {
+async function studentHeaders(userId?: string, userEmail?: string, displayName?: string): Promise<Record<string, string>> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
   if (userId) h['X-Customer-Uid'] = userId;
   if (userEmail) h['X-Customer-Email'] = userEmail;
   if (displayName) h['X-Customer-Name'] = displayName;
+  const token=await auth.currentUser?.getIdToken().catch(()=>undefined);
+  if(token)h.Authorization='Bearer '+token;
+  if(new URLSearchParams(window.location.search).get('preview')==='1')h['X-Exam-Preview']='1';
   return h;
 }
 
@@ -142,6 +145,11 @@ export async function fetchLeaderboard(mockTestId?: string, days = 0): Promise<{
   return res.json();
 }
 
+export async function fetchExamTest(slug:string):Promise<{ok:boolean;test?:PublicExamTestMeta;error?:string}> {
+  const res=await fetch('/api/exams/tests/'+encodeURIComponent(slug),{headers:await studentHeaders()});
+  return res.json();
+}
+
 // Student CBT
 export async function startOrResumeAttempt(input: {
   mockTestId: string;
@@ -158,7 +166,7 @@ export async function startOrResumeAttempt(input: {
 }> {
   const res = await fetch('/api/exams/attempts/start', {
     method: 'POST',
-    headers: studentHeaders(input.userId, input.userEmail, input.displayName),
+    headers: await studentHeaders(input.userId, input.userEmail, input.displayName),
     body: JSON.stringify(input),
   });
   return res.json();
@@ -174,7 +182,7 @@ export async function fetchAttemptState(
   error?: string;
 }> {
   const res = await fetch(`/api/exams/attempts/${encodeURIComponent(attemptId)}`, {
-    headers: studentHeaders(user.userId, user.userEmail),
+    headers: await studentHeaders(user.userId, user.userEmail),
   });
   return res.json();
 }
@@ -193,7 +201,7 @@ export async function saveAttemptResponse(
 ): Promise<{ ok: boolean; savedAt?: string; remainingSeconds?: number; autoSubmitted?: boolean; error?: string }> {
   const res = await fetch(`/api/exams/attempts/${encodeURIComponent(attemptId)}/response`, {
     method: 'PUT',
-    headers: studentHeaders(user.userId, user.userEmail),
+    headers: await studentHeaders(user.userId, user.userEmail),
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -214,7 +222,7 @@ export async function submitAttempt(
 }> {
   const res = await fetch(`/api/exams/attempts/${encodeURIComponent(attemptId)}/submit`, {
     method: 'POST',
-    headers: studentHeaders(user.userId, user.userEmail),
+    headers: await studentHeaders(user.userId, user.userEmail),
   });
   return res.json();
 }
@@ -231,14 +239,14 @@ export async function fetchAttemptResult(
   error?: string;
 }> {
   const res = await fetch(`/api/exams/attempts/${encodeURIComponent(attemptId)}/result`, {
-    headers: studentHeaders(user.userId, user.userEmail),
+    headers: await studentHeaders(user.userId, user.userEmail),
   });
   return res.json();
 }
 
 export async function fetchStudentExamDashboard(user: { userId: string; userEmail: string }) {
   const res = await fetch('/api/exams/student/dashboard', {
-    headers: studentHeaders(user.userId, user.userEmail),
+    headers: await studentHeaders(user.userId, user.userEmail),
   });
   return res.json() as Promise<{
     ok: boolean;
@@ -289,7 +297,7 @@ export async function toggleSavedQuestion(
 ): Promise<{ ok: boolean; saved?: boolean; count?: number }> {
   const res = await fetch('/api/exams/student/saved-questions/toggle', {
     method: 'POST',
-    headers: studentHeaders(user.userId, user.userEmail),
+    headers: await studentHeaders(user.userId, user.userEmail),
     body: JSON.stringify({ questionId }),
   });
   return res.json();
