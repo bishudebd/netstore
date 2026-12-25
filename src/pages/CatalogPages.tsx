@@ -494,15 +494,6 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
             </div>
           </div>
 
-          <section aria-labelledby="product-description">
-            <h2 id="product-description" className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
-              Product Description
-            </h2>
-            <p className="mt-3 whitespace-pre-line text-base leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
-              {product.fullDescription}
-            </p>
-          </section>
-
           {/* Edition Specifications */}
           <div className="grid grid-cols-2 gap-6 border-y border-[#0B132B]/10 py-5 text-sm sm:grid-cols-4 dark:border-white/10">
             <div>
@@ -522,6 +513,15 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
               <p className="mt-1 font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6]">{product.lastUpdated}</p>
             </div>
           </div>
+
+          <section aria-labelledby="product-description">
+            <h2 id="product-description" className="font-editorial text-2xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
+              Product Description
+            </h2>
+            <p className="mt-3 whitespace-pre-line text-base leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
+              {product.fullDescription}
+            </p>
+          </section>
 
           {/* Syllabus & Contents */}
           <div>
