@@ -431,8 +431,8 @@ export const CheckoutPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
-      <div className="mb-9 border-b border-[#0B132B]/10 pb-6 dark:border-white/10">
+    <div className="mx-auto max-w-5xl px-4 pt-4 pb-4 sm:px-6 sm:py-12 lg:px-8">
+      <div className="mb-4 border-b border-[#0B132B]/10 pb-3 sm:mb-9 sm:pb-6 dark:border-white/10">
         <p className="text-xs font-medium tracking-[0.12em] text-[#8C6D14] dark:text-[#D4AF37]">
           Instant Digital Delivery · No Shipping Address Required · INR (₹)
         </p>
@@ -479,9 +479,9 @@ export const CheckoutPage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <form onSubmit={handleCreateOrder} className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+        <form onSubmit={handleCreateOrder} className="grid grid-cols-1 gap-3 sm:gap-8 lg:grid-cols-12">
           <div className="space-y-6 lg:col-span-7">
-            <div className="border border-[#0B132B]/12 bg-white p-7 space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
+            <div className="border border-[#0B132B]/12 bg-white p-4 sm:p-7 space-y-4 sm:space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
               <h2 className="font-editorial text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
                 Digital Delivery Details
               </h2>
@@ -561,14 +561,14 @@ export const CheckoutPage: React.FC = () => {
           </div>
 
           <aside className="space-y-4 lg:col-span-5">
-            <div className="border border-[#0B132B]/12 bg-white p-7 space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
+            <div className="border border-[#0B132B]/12 bg-white p-4 sm:p-7 space-y-4 sm:space-y-5 dark:border-white/12 dark:bg-[#0E1833]">
               <h2 className="font-editorial text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
                 Order Summary
               </h2>
 
               <ul className="divide-y divide-[#0B132B]/10 text-sm dark:divide-white/10">
                 {quote?.items.map((item) => (
-                  <li key={`${item.itemType}-${item.itemId}`} className="flex items-start justify-between gap-3 py-3">
+                  <li key={`${item.itemType}-${item.itemId}`} className="flex items-start justify-between gap-3 py-2.5 sm:py-3">
                     <span className="text-[#0B132B] dark:text-[#E6DFCE]">{item.title}</span>
                     <span className="font-semibold tabular-nums text-[#0B132B] dark:text-[#FAF9F6] shrink-0">
                       {formatINR(item.unitPricePaise)}
@@ -628,7 +628,7 @@ export const CheckoutPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={processing || quoteLoading || (IS_PRODUCTION_STORE && (!quote || !!quoteError || !session?.emailVerified || !acceptedTerms))}
-                className="flex w-full min-h-[48px] items-center justify-center gap-2 bg-[#0B132B] px-5 py-3 text-sm font-semibold text-[#FAF9F6] transition-colors hover:bg-[#162440] disabled:opacity-60 dark:bg-[#D4AF37] dark:text-[#0B132B] dark:hover:bg-[#E0C054]"
+                className="btn-gold-gradient flex w-full min-h-[48px] items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-bold cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed disabled:shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8C6D14]"
               >
                 <Lock className="h-4 w-4" />
                 <span>
