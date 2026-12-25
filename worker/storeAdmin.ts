@@ -195,7 +195,13 @@ async function verifyLiveMockTest(request:Request,env:Env,id:string,json:Json,ac
   if(!safeId(id))return fail('Invalid mock test ID.');
   const body=await request.json().catch(()=>null) as {action?:unknown;notes?:unknown}|null;
   if(!body||typeof body.action!=='string')return fail('A mock test action is required.');
-  if(body.action==='publish')return fail('Test publication is unavailable until the production student attempt and scoring routes are ready. Verified data remains saved.',409);
+  if(body.action==='publish'){
+    const r=await supabaseRpc(env,'netoday_cbt_v1',{p_action:'publish',p_user_id:'admin:'+actor.id,p_email:actor.email,p_display_name:'Super Admin',p_target:id,p_payload:{}});
+    if(!r.ok)return fail('Could not publish the mock test.',502);
+    const data=examOne(r.data);if(!data.ok)return fail(String(data.error||'Publication failed.'),409);
+    await log(env,actor,'MOCK_TEST_PUBLISH',id,'Published free server-scored mock examination with '+data.questionCount+' linked questions.');
+    return json({ok:true,questionCount:data.questionCount},200,headers);
+  }
   if(body.action!=='verify'&&body.action!=='approve')return fail('This production action is not implemented.',400);
   const filter='id=eq.'+encodeURIComponent(id)+'&deleted_at=is.null';
   const found=await supabaseRest<Row[]>(env,'mock_tests?'+filter+'&select=id,title,workflow_status,reviewer_notes,updated_at&limit=1');
@@ -227,8 +233,54 @@ async function verifyLiveMockTest(request:Request,env:Env,id:string,json:Json,ac
   return json({ok:true,test:{...examCamel(saved.data[0]),verificationStatus:'verified'},questionCount:refs.data.length},200,headers);
 }
 
+
+// Live, free, server-scored CBT. No customer-supplied identity or answer key is trusted.
+async function liveCbt(request:Request,env:Env,url:URL,json:Json):Promise<Response>{
+ const headers:Record<string,string>={'Cache-Control':'no-store'};
+ const out=(v:unknown,status=200)=>json(v,status,headers);
+ const fail=(error:string,status=400)=>out({ok:false,error},status);
+ const path=url.pathname,method=request.method.toUpperCase();
+ const read=async(q:string):Promise<Row[]>=>{const r=await supabaseRest<Row[]>(env,q);if(!r.ok||!r.data)throw Error('Exam database read failed');return r.data;};
+ const preview=url.searchParams.get('preview')==='1'||request.headers.get('X-Exam-Preview')==='1';
+ const where='deleted_at=is.null&is_free=eq.true&result_release_mode=eq.instant&randomize_questions=eq.false&randomize_options=eq.false';
+ const selection='&select=*,exam_categories(name,is_active,verification_status,deleted_at),mock_test_questions(id),mock_test_sections(id,name,duration_minutes,display_order)';
+ const meta=(t:Row)=>({id:t.id,slug:t.slug,title:t.title,examCategoryId:t.exam_category_id,examCategoryName:examOne(t.exam_categories).name||t.exam_category,testSeriesId:t.test_series_id,testType:t.test_type,description:t.description,syllabusSummary:t.syllabus_summary,instructions:t.instructions,durationMinutes:t.duration_minutes,marksPerQuestion:t.marks_per_question,negativeMarks:t.negative_marks,qualifyingMarks:t.qualifying_marks,difficulty:t.difficulty,language:t.language,isFree:t.is_free,pricePaise:t.price_paise,questionCount:examRows(t.mock_test_questions).length,maxAttempts:t.max_attempts,resultReleaseMode:t.result_release_mode,allowBackNavigation:true,sectionTimingEnabled:false,sections:examRows(t.mock_test_sections).map(examCamel),unlocked:true});
+ const available=(t:Row,pr=false)=>{const c=examOne(t.exam_categories);return c.is_active===true&&!c.deleted_at&&(pr||c.verification_status==='published')&&(pr||!t.scheduled_publish_at||Date.parse(String(t.scheduled_publish_at))<=Date.now());};
+ const catalog=async()=>{const rows=await read('mock_tests?'+where+'&workflow_status=eq.published'+selection+'&order=published_at.desc&limit=100');return rows.filter(t=>available(t)&&examRows(t.mock_test_questions).length>0).map(meta);};
+ if(method==='GET'&&path==='/api/exams/catalog'){const tests=await catalog();return out({ok:true,tests,categories:[...new Map(tests.map(t=>[t.examCategoryId,{id:t.examCategoryId,name:t.examCategoryName}])).values()],series:[]});}
+ if(method==='GET'&&path==='/api/exams/leaderboard'){
+  const tests=await catalog();const filter=url.searchParams.get('mockTestId');const ids=tests.filter(t=>!filter||t.id===filter).map(t=>String(t.id)).filter(safeId);if(!ids.length)return out({ok:true,leaderboard:[],totalEligibleAttempts:0,tieBreakingRules:[]});
+  const days=Math.min(365,Math.max(0,Number(url.searchParams.get('days'))||0));const date=days?'&computed_at=gte.'+encodeURIComponent(new Date(Date.now()-days*86400000).toISOString()):'';
+  const rows=await read('exam_results?mock_test_id=in.('+ids.join(',')+')&user_id=not.like.qa%3A*'+date+'&select=id,mock_test_id,total_marks,obtained_marks,accuracy_percent,completion_time_seconds,computed_at&order=obtained_marks.desc,accuracy_percent.desc,completion_time_seconds.asc,computed_at.asc&limit=1000');
+  const leaderboard=rows.slice(0,50).map((r,i)=>({...examCamel(r),rank:i+1,anonymizedId:String(r.id).slice(-8),displayName:'Aspirant '+String(r.id).slice(-6).toUpperCase(),mockTestTitle:tests.find(t=>t.id===r.mock_test_id)?.title||'Mock test',submittedAt:r.computed_at,percentile:Math.round(10000*(rows.length-i)/rows.length)/100}));return out({ok:true,leaderboard,totalEligibleAttempts:rows.length,tieBreakingRules:['Score','Accuracy','Completion time']});
+ }
+ if(method!=='GET'&&request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return fail('Invalid request origin.',403);
+ let userId='',email='',displayName='Aspirant';
+ if(preview){const actor=await actorFor(request,env);if(actor?.role!=='super_admin')return fail('Super Admin preview access required.',403);userId='qa:'+actor.id;email=actor.email;displayName='Private QA';}
+ else if(request.headers.get('Authorization')){const user=await firebaseIdentity(request)||await verifySupabaseUser(request,env).catch(()=>null);if(!user?.emailConfirmed)return fail('Please sign in again.',401);userId=user.id;email=user.email;}
+ else {let token=request.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-netoday-cbt=([a-f0-9]{64})(?:;|$)/)?.[1];if(!token&&method==='POST'&&path==='/api/exams/attempts/start'){token=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');headers['Set-Cookie']='__Host-netoday-cbt='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000';}if(token){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));userId='guest:'+Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');}}
+ const getTest=async(filter:string)=>{const rows=await read('mock_tests?'+where+'&'+filter+'&workflow_status='+ (preview?'in.(verified,published)':'eq.published')+selection+'&limit=1');return rows.find(t=>available(t,preview));};
+ const detail=path.match(/^\/api\/exams\/tests\/([a-zA-Z0-9_-]{1,80})$/);
+ if(method==='GET'&&detail){const t=await getTest('slug=eq.'+encodeURIComponent(detail[1]));return t?out({ok:true,test:meta(t)}):fail('Examination not found.',404);}
+ const emptyDash={ok:true,activeAttempts:[],completedResults:[],subjectAnalysis:[],recommendedTopics:[],incorrectRevision:[],savedQuestions:[],availableTests:path==='/api/exams/student/dashboard'?await catalog():[],entitlements:[],upcomingSchedules:[]};
+ if(!userId){if(method==='GET'&&path==='/api/exams/student/dashboard')return out(emptyDash);return fail('Start an examination or sign in first.',401);}
+ const rpc=async(action:string,target:string,payload:Row={})=>{const r=await supabaseRpc(env,'netoday_cbt_v1',{p_action:action,p_user_id:userId,p_email:email,p_display_name:displayName,p_target:target,p_payload:{...payload,preview}});if(!r.ok)throw Error('Exam action failed');return examOne(r.data);};
+ const attemptById=async(id:string)=> (await read('exam_attempts?id=eq.'+encodeURIComponent(id)+'&user_id=eq.'+encodeURIComponent(userId)+'&limit=1'))[0];
+ const responsesFor=async(id:string)=>Object.fromEntries((await read('exam_responses?attempt_id=eq.'+encodeURIComponent(id)+'&limit=500')).map(r=>[String(r.question_id),{questionId:r.question_id,selectedOptionIndices:r.selected_option_indices,numericalResponse:r.numerical_response,status:r.question_status,timeSpentSeconds:r.time_spent_seconds,updatedAt:r.updated_at}]));
+ const remaining=(a:Row)=>Math.max(0,Math.ceil((Date.parse(String(a.expires_at))-Date.now())/1000));
+ const state=async(a:Row)=>({id:a.id,mockTestId:a.mock_test_id,status:a.status,mode:a.mode,startedAt:a.started_at,expiresAt:a.expires_at,remainingSeconds:remaining(a),markingSnapshot:a.marking_snapshot,questions:examRows(a.question_snapshot).map(q=>({questionId:q.questionId,questionCode:q.questionCode,sectionId:q.sectionId,sectionName:q.sectionName,subjectName:q.subjectName,topicName:q.topicName,questionType:q.questionType,passageText:q.passageText,questionText:q.questionText,questionImageUrl:q.questionImageUrl,options:q.options,positiveMarks:q.positiveMarks,negativeMarks:q.negativeMarks,difficulty:q.difficulty,language:q.language})),responses:await responsesFor(String(a.id)),resultAvailable:['submitted','auto_submitted'].includes(String(a.status))});
+ const resultFor=async(a:Row)=>{if(!['submitted','auto_submitted'].includes(String(a.status)))return fail('Submit the examination first.',409);const r=(await read('exam_results?attempt_id=eq.'+encodeURIComponent(String(a.id))+'&user_id=eq.'+encodeURIComponent(userId)+'&limit=1'))[0];if(!r)return fail('Result not available.',404);const responses=await responsesFor(String(a.id));const {userId:privateId,...result}=examCamel(r);return out({ok:true,result:{...result,userId:'',mockTestTitle:examOne(a.marking_snapshot).title,displayName},review:examRows(a.question_snapshot).map(q=>({...q,response:responses[String(q.questionId)]||null})),releaseAllowed:true,rankInfo:null,autoSubmitted:a.status==='auto_submitted'});};
+ if(method==='POST'&&path==='/api/exams/attempts/start'){const b=await request.json() as Row;const id=String(b.mockTestId||'');if(!safeId(id))return fail('Invalid test.');const t=await getTest('id=eq.'+encodeURIComponent(id));if(!t)return fail('Exam not available.',404);const r=await rpc('start',id);if(!r.ok)return out(r,409);const a=await attemptById(String(r.attemptId));if(!a)return fail('Could not recover attempt.',502);return out({ok:true,resumed:r.resumed,attempt:await state(a),testMeta:meta(t)});}
+ const at=path.match(/^\/api\/exams\/attempts\/([a-zA-Z0-9_-]{1,80})(?:\/(response|submit|result))?$/);
+ if(at){const a=await attemptById(at[1]);if(!a)return fail('Examination attempt not found.',404);if(method==='GET'&&!at[2])return out({ok:true,attempt:await state(a)});if(method==='PUT'&&at[2]==='response'){const b=await request.json() as Row;const r=await rpc('response',at[1],b);return out(r,r.ok?200:409);}if(method==='POST'&&at[2]==='submit'){const r=await rpc('submit',at[1]);if(!r.ok)return out(r,409);const latest=await attemptById(at[1]);if(!latest)return fail('Result unavailable.',502);return resultFor(latest);}if(method==='GET'&&at[2]==='result')return resultFor(a);return fail('Method not allowed.',405);}
+ if(method==='GET'&&path==='/api/exams/student/dashboard'){
+ const attempts=await read('exam_attempts?user_id=eq.'+encodeURIComponent(userId)+'&order=started_at.desc&limit=100');const activeAttempts=await Promise.all(attempts.filter(a=>a.status==='active').map(async a=>({attemptId:a.id,mockTestId:a.mock_test_id,title:examOne(a.marking_snapshot).title,slug:emptyDash.availableTests.find(t=>t.id===a.mock_test_id)?.slug||'',startedAt:a.started_at,expiresAt:a.expires_at,remainingSeconds:remaining(a),answeredCount:Object.values(await responsesFor(String(a.id))).filter(r=>Array.isArray(r.selectedOptionIndices)&&r.selectedOptionIndices.length).length,totalQuestions:examRows(a.question_snapshot).length})));const results=await read('exam_results?user_id=eq.'+encodeURIComponent(userId)+'&order=computed_at.desc&limit=100');const completedResults=results.map(r=>({...examCamel(r),userId:'',mockTestTitle:examOne(attempts.find(a=>a.id===r.attempt_id)?.marking_snapshot).title||'Mock test',displayName}));return out({...emptyDash,activeAttempts,completedResults});}
+ return fail('This examination feature is not available yet.',404);
+}
+
 export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json):Promise<Response|null> {
   const path=url.pathname, method=request.method.toUpperCase();
+  if((env.STORE_MODE||'demo').toLowerCase()==='live'&&path.startsWith('/api/exams/')){if(!isSupabaseConfigured(env))return json({ok:false,error:'Database connection unavailable.'},503);try{return await liveCbt(request,env,url,json);}catch{return json({ok:false,error:'Could not complete examination request. Please retry.'},502,{'Cache-Control':'no-store'});}}
   const categoryRoute=path==='/api/admin/categories'||path.startsWith('/api/admin/categories/');
   const staffRoute=path==='/api/admin/staff'||path==='/api/admin/rbac/matrix'||path==='/api/admin/security/logs';
   const me=path==='/api/auth/me'&&method==='GET';
