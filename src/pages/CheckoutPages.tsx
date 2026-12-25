@@ -175,7 +175,6 @@ export const CheckoutPage: React.FC = () => {
   const [name, setName] = useState(session?.displayName || '');
   const [email, setEmail] = useState(session?.email || '');
   const [phone, setPhone] = useState(session?.phone || '');
-  const [stateName, setStateName] = useState(session?.state || 'Tripura');
   const [acceptedTerms, setAcceptedTerms] = useState(!IS_PRODUCTION_STORE);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
@@ -264,7 +263,6 @@ export const CheckoutPage: React.FC = () => {
         customerName: name.trim(),
         customerEmail: IS_PRODUCTION_STORE ? (session?.email || '').toLowerCase() : email.trim(),
         customerPhone: validPhone,
-        customerState: stateName.trim() || undefined,
         userId: session?.uid,
         isGuest: !session,
         idempotencyKey,
@@ -285,7 +283,6 @@ export const CheckoutPage: React.FC = () => {
           userName: name.trim(),
           userEmail: email.trim().toLowerCase(),
           userPhone: validPhone,
-          userState: stateName.trim() || undefined,
           items: toLegacyOrderItems(activeQuote),
           subtotalPaise: activeQuote.subtotalPaise,
           discountPaise: activeQuote.discountPaise,
@@ -354,7 +351,6 @@ export const CheckoutPage: React.FC = () => {
               userName: name.trim(),
               userEmail: email.trim().toLowerCase(),
               userPhone: validPhone,
-              userState: stateName.trim() || undefined,
               items: toLegacyOrderItems(activeQuote),
               couponCode: activeQuote.appliedCoupon,
               subtotalPaise: activeQuote.subtotalPaise,
@@ -403,7 +399,6 @@ export const CheckoutPage: React.FC = () => {
         userName: name.trim(),
         userEmail: email.trim().toLowerCase(),
         userPhone: normalizeCheckoutPhone(phone) || phone.trim(),
-        userState: stateName.trim() || undefined,
         items: toLegacyOrderItems(pendingDemoOrder.quote),
         couponCode: pendingDemoOrder.quote.appliedCoupon,
         subtotalPaise: pendingDemoOrder.quote.subtotalPaise,
@@ -530,17 +525,6 @@ export const CheckoutPage: React.FC = () => {
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="10-digit mobile number"
-                    className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="mb-1.5 block text-xs font-medium text-[#0B132B] dark:text-[#E6DFCE]">
-                    State / UT (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={stateName}
-                    onChange={(e) => setStateName(e.target.value)}
                     className="w-full border border-[#0B132B]/20 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#0B132B] focus:border-[#D4AF37] focus:outline-none dark:border-white/20 dark:bg-[#0B132B] dark:text-[#FAF9F6]"
                   />
                 </div>
