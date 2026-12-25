@@ -19,11 +19,14 @@ import type {
   ScheduledPublicationRecord,
   TestSeriesRecord,
 } from '../shared/examEngine';
+import { auth } from './firebase';
 
-const ADMIN_HEADERS = {
-  'X-Requested-With': 'NETodayAdmin',
-  'Content-Type': 'application/json',
-};
+async function adminHeaders(): Promise<Record<string,string>> {
+  const headers:Record<string,string>={'X-Requested-With':'NETodayAdmin','Content-Type':'application/json'};
+  const token=await auth.currentUser?.getIdToken().catch(()=>undefined);
+  if(token) headers.Authorization='Bearer '+token;
+  return headers;
+}
 
 function studentHeaders(userId?: string, userEmail?: string, displayName?: string): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -304,13 +307,13 @@ export async function adminFetchExamMeta(): Promise<{
   entitlements: ExamEntitlementRecord[];
 }> {
   const [c, s, p, se, t, sc, e] = await Promise.all([
-    fetch('/api/admin/exams/categories', { headers: ADMIN_HEADERS }).then((r) => r.json()),
-    fetch('/api/admin/exams/subjects', { headers: ADMIN_HEADERS }).then((r) => r.json()),
-    fetch('/api/admin/exams/patterns', { headers: ADMIN_HEADERS }).then((r) => r.json()),
-    fetch('/api/admin/exams/series', { headers: ADMIN_HEADERS }).then((r) => r.json()),
-    fetch('/api/admin/exams/tests', { headers: ADMIN_HEADERS }).then((r) => r.json()),
-    fetch('/api/admin/exams/schedules', { headers: ADMIN_HEADERS }).then((r) => r.json()),
-    fetch('/api/admin/exams/entitlements', { headers: ADMIN_HEADERS }).then((r) => r.json()),
+    fetch('/api/admin/exams/categories', { headers: await adminHeaders() }).then((r) => r.json()),
+    fetch('/api/admin/exams/subjects', { headers: await adminHeaders() }).then((r) => r.json()),
+    fetch('/api/admin/exams/patterns', { headers: await adminHeaders() }).then((r) => r.json()),
+    fetch('/api/admin/exams/series', { headers: await adminHeaders() }).then((r) => r.json()),
+    fetch('/api/admin/exams/tests', { headers: await adminHeaders() }).then((r) => r.json()),
+    fetch('/api/admin/exams/schedules', { headers: await adminHeaders() }).then((r) => r.json()),
+    fetch('/api/admin/exams/entitlements', { headers: await adminHeaders() }).then((r) => r.json()),
   ]);
   return {
     categories: c.categories || [],
@@ -341,7 +344,7 @@ export async function adminFetchQuestions(params: {
   if (params.difficulty && params.difficulty !== 'all') qs.set('difficulty', params.difficulty);
   if (params.status && params.status !== 'all') qs.set('status', params.status);
   if (params.includeDeleted) qs.set('includeDeleted', 'true');
-  const res = await fetch(`/api/admin/exams/questions?${qs.toString()}`, { headers: ADMIN_HEADERS });
+  const res = await fetch(`/api/admin/exams/questions?${qs.toString()}`, { headers: await adminHeaders() });
   return res.json() as Promise<{
     ok: boolean;
     items: QuestionBankRecord[];
@@ -355,7 +358,7 @@ export async function adminFetchQuestions(params: {
 export async function adminCreateQuestion(payload: Record<string, unknown>) {
   const res = await fetch('/api/admin/exams/questions', {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -364,7 +367,7 @@ export async function adminCreateQuestion(payload: Record<string, unknown>) {
 export async function adminUpdateQuestion(id: string, payload: Record<string, unknown>) {
   const res = await fetch(`/api/admin/exams/questions/${encodeURIComponent(id)}`, {
     method: 'PUT',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -373,7 +376,7 @@ export async function adminUpdateQuestion(id: string, payload: Record<string, un
 export async function adminQuestionAction(id: string, action: 'delete' | 'restore' | 'submit-review') {
   const res = await fetch(`/api/admin/exams/questions/${encodeURIComponent(id)}/action`, {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify({ action }),
   });
   return res.json();
@@ -389,7 +392,7 @@ export async function adminVerifyQuestion(id: string, payload: {
 }) {
   const res = await fetch(`/api/admin/exams/questions/${encodeURIComponent(id)}/verify`, {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -402,7 +405,7 @@ export async function adminBatchVerifyQuestions(
 ) {
   const res = await fetch('/api/admin/exams/questions/batch-verify', {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify({ ids, status, factualReviewByHuman }),
   });
   return res.json();
@@ -411,7 +414,7 @@ export async function adminBatchVerifyQuestions(
 export async function adminRescoreQuestion(id: string, reason: string) {
   const res = await fetch(`/api/admin/exams/questions/${encodeURIComponent(id)}/rescore`, {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify({ reason }),
   });
   return res.json();
@@ -432,7 +435,7 @@ export async function adminImportPreview(payload: {
 }> {
   const res = await fetch('/api/admin/exams/questions/import-preview', {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -449,7 +452,7 @@ export async function adminImportCommit(payload: {
 }) {
   const res = await fetch('/api/admin/exams/questions/import-commit', {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -458,7 +461,7 @@ export async function adminImportCommit(payload: {
 export async function adminGeneratorPreview(config: GeneratorConfig) {
   const res = await fetch('/api/admin/exams/generator/preview', {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(config),
   });
   return res.json();
@@ -467,35 +470,35 @@ export async function adminGeneratorPreview(config: GeneratorConfig) {
 export async function adminGeneratorRun(config: GeneratorConfig) {
   const res = await fetch('/api/admin/exams/generator/run', {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(config),
   });
   return res.json();
 }
 
 export async function adminCreateExamCategory(payload: Record<string, unknown>) {
-  const res = await fetch('/api/admin/exams/categories', { method: 'POST', headers: ADMIN_HEADERS, body: JSON.stringify(payload) });
+  const res = await fetch('/api/admin/exams/categories', { method: 'POST', headers: await adminHeaders(), body: JSON.stringify(payload) });
   return res.json();
 }
 
 export async function adminCategoryAction(id: string, action: 'delete' | 'restore' | 'publish' | 'unpublish') {
   const res = await fetch(`/api/admin/exams/categories/${encodeURIComponent(id)}/action`, {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify({ action }),
   });
   return res.json();
 }
 
 export async function adminCreateSubject(payload: Record<string, unknown>) {
-  const res = await fetch('/api/admin/exams/subjects', { method: 'POST', headers: ADMIN_HEADERS, body: JSON.stringify(payload) });
+  const res = await fetch('/api/admin/exams/subjects', { method: 'POST', headers: await adminHeaders(), body: JSON.stringify(payload) });
   return res.json();
 }
 
 export async function adminCreateTopic(subjectId: string, payload: Record<string, unknown>) {
   const res = await fetch(`/api/admin/exams/subjects/${encodeURIComponent(subjectId)}/topics`, {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -503,25 +506,25 @@ export async function adminCreateTopic(subjectId: string, payload: Record<string
 
 export async function adminSavePattern(id: string | null, payload: Record<string, unknown>) {
   const url = id ? `/api/admin/exams/patterns/${encodeURIComponent(id)}` : '/api/admin/exams/patterns';
-  const res = await fetch(url, { method: id ? 'PUT' : 'POST', headers: ADMIN_HEADERS, body: JSON.stringify(payload) });
+  const res = await fetch(url, { method: id ? 'PUT' : 'POST', headers: await adminHeaders(), body: JSON.stringify(payload) });
   return res.json();
 }
 
 export async function adminCreateSeries(payload: Record<string, unknown>) {
-  const res = await fetch('/api/admin/exams/series', { method: 'POST', headers: ADMIN_HEADERS, body: JSON.stringify(payload) });
+  const res = await fetch('/api/admin/exams/series', { method: 'POST', headers: await adminHeaders(), body: JSON.stringify(payload) });
   return res.json();
 }
 
 export async function adminSaveMockTest(id: string | null, payload: Record<string, unknown>) {
   const url = id ? `/api/admin/exams/tests/${encodeURIComponent(id)}` : '/api/admin/exams/tests';
-  const res = await fetch(url, { method: id ? 'PUT' : 'POST', headers: ADMIN_HEADERS, body: JSON.stringify(payload) });
+  const res = await fetch(url, { method: id ? 'PUT' : 'POST', headers: await adminHeaders(), body: JSON.stringify(payload) });
   return res.json();
 }
 
 export async function adminMockTestAction(id: string, action: string, notes?: string) {
   const res = await fetch(`/api/admin/exams/tests/${encodeURIComponent(id)}/action`, {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
     body: JSON.stringify({ action, notes }),
   });
   return res.json();
@@ -530,28 +533,28 @@ export async function adminMockTestAction(id: string, action: string, notes?: st
 export async function adminDuplicateMockTest(id: string) {
   const res = await fetch(`/api/admin/exams/tests/${encodeURIComponent(id)}/duplicate`, {
     method: 'POST',
-    headers: ADMIN_HEADERS,
+    headers: await adminHeaders(),
   });
   return res.json();
 }
 
 export async function adminCreateSchedule(payload: Record<string, unknown>) {
-  const res = await fetch('/api/admin/exams/schedules', { method: 'POST', headers: ADMIN_HEADERS, body: JSON.stringify(payload) });
+  const res = await fetch('/api/admin/exams/schedules', { method: 'POST', headers: await adminHeaders(), body: JSON.stringify(payload) });
   return res.json();
 }
 
 export async function adminRunDueSchedules() {
-  const res = await fetch('/api/admin/exams/schedules/run-due', { method: 'POST', headers: ADMIN_HEADERS });
+  const res = await fetch('/api/admin/exams/schedules/run-due', { method: 'POST', headers: await adminHeaders() });
   return res.json();
 }
 
 export async function adminGrantExamEntitlement(payload: Record<string, unknown>) {
-  const res = await fetch('/api/admin/exams/entitlements/grant', { method: 'POST', headers: ADMIN_HEADERS, body: JSON.stringify(payload) });
+  const res = await fetch('/api/admin/exams/entitlements/grant', { method: 'POST', headers: await adminHeaders(), body: JSON.stringify(payload) });
   return res.json();
 }
 
 export async function adminFetchExamAnalytics() {
-  const res = await fetch('/api/admin/exams/analytics', { headers: ADMIN_HEADERS });
+  const res = await fetch('/api/admin/exams/analytics', { headers: await adminHeaders() });
   return res.json() as Promise<{
     ok: boolean;
     analytics: {
