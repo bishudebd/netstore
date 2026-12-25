@@ -78,6 +78,8 @@ import {
 } from '../components/AdminGrowthPanels';
 import { AdminSecurityCentre } from '../components/AdminSecurityCentre';
 import { fetchSecurityLogs, fetchVerifications } from '../lib/adminApi';
+import { fetchAdminOrders } from '../lib/commerceApi';
+import type { CommerceOrder } from '../shared/commerce';
 import type { SecurityEventLog } from '../shared/siteBuilder';
 import {
   AdminPdfSourceModal,
@@ -181,7 +183,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
     products,
     categories,
     mockTests,
-    orders,
+    orders: contextOrders,
     entitlements,
     downloadLogs,
     coupons,
@@ -263,6 +265,26 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
 
   // Email template editor
   const [selectedTplId, setSelectedTplId] = useState(emailTemplates[0]?.id || '');
+
+  // Keep the super-admin overview on the same authoritative ledger as Orders.
+  const [liveOrders,setLiveOrders]=useState<CommerceOrder[]>([]);
+  const [liveOrderReady,setLiveOrderReady]=useState(false);
+  const [liveOrderError,setLiveOrderError]=useState('');
+  const [liveOrderLimited,setLiveOrderLimited]=useState(false);
+  useEffect(()=>{
+    if(!IS_PRODUCTION_STORE||session?.role!=='super_admin'||!session.email)return;
+    let active=true;
+    const load=async()=>{
+      const result=await fetchAdminOrders({status:'all'},session.email).catch(()=>null);
+      if(!active)return;
+      if(result?.ok){setLiveOrders(result.orders);setLiveOrderLimited(Boolean(result.limited));setLiveOrderReady(true);setLiveOrderError('');}
+      else{setLiveOrderReady(false);setLiveOrderError(result?.error||'Could not load live orders.');}
+    };
+    void load();
+    const timer=window.setInterval(()=>{if(!document.hidden)void load();},30000);
+    return()=>{active=false;window.clearInterval(timer);};
+  },[session?.role,session?.email,section]);
+  const orders=useMemo(()=>IS_PRODUCTION_STORE?liveOrders.map(o=>({id:o.id,invoiceNumber:o.invoiceNumber,userEmail:o.customerEmail,userName:o.customerName,userState:o.customerState,totalPaise:o.totalPaise,createdAt:o.createdAt,paymentStatus:o.status==='paid'?'captured':o.status==='processing'?'authorized':o.status})):contextOrders,[liveOrders,contextOrders]);
 
   // Customer directory derived from actual order records
   const customers = useMemo(() => {
@@ -417,7 +439,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
   const capturedOrders = orders.filter((o) => o.paymentStatus === 'captured');
   const failedOrders = orders.filter((o) => o.paymentStatus === 'failed');
   const refundedOrders = orders.filter((o) => o.paymentStatus === 'refunded');
-  const totalRevenuePaise = capturedOrders.reduce((s, o) => s + o.totalPaise, 0);
+  const totalRevenuePaise = IS_PRODUCTION_STORE?liveOrders.filter(o=>['paid','partially_refunded','refunded'].includes(o.status)).reduce((s,o)=>s+o.totalPaise,0):capturedOrders.reduce((s, o) => s + o.totalPaise, 0);
   const estimatedFeesPaise = Math.round(totalRevenuePaise * 0.02);
   const netRevenuePaise = totalRevenuePaise - estimatedFeesPaise;
   const totalDownloads = entitlements.reduce((s, e) => s + e.downloadsUsed, 0);
@@ -733,12 +755,13 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
           {/* OVERVIEW / DASHBOARD */}
           {section === 'overview' && (
             <div className="space-y-6">
+              {IS_PRODUCTION_STORE&&liveOrderError&&<p role="alert" className="border border-rose-300 p-3 text-sm text-rose-700">{liveOrderError} Refresh to retry.</p>}
               {/* Primary Phase 1 KPIs */}
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
                 {[
-                  { label: isDemo ? 'Total Revenue (Sample)' : 'Total Revenue', val: formatINR(totalRevenuePaise), sub: `Net est. ${formatINR(netRevenuePaise)} · Fees ~${formatINR(estimatedFeesPaise)}` },
-                  { label: 'Total Orders', val: `${orders.length}`, sub: `${capturedOrders.length} captured · ${failedOrders.length} failed · ${refundedOrders.length} refunded` },
-                  { label: 'Total Customers', val: `${customers.length}`, sub: `${totalDownloads} PDF downloads delivered` },
+                  { label: IS_PRODUCTION_STORE?(liveOrderLimited?'Recent Captured Revenue':'Captured Revenue'):isDemo?'Total Revenue (Sample)':'Total Revenue', val: IS_PRODUCTION_STORE&&!liveOrderReady?'—':formatINR(totalRevenuePaise), sub: IS_PRODUCTION_STORE?'Gross captured amount · gateway fees not synced':`Net est. ${formatINR(netRevenuePaise)} · Fees ~${formatINR(estimatedFeesPaise)}` },
+                  { label: IS_PRODUCTION_STORE&&liveOrderLimited?'Recent Orders':'Total Orders', val: IS_PRODUCTION_STORE&&!liveOrderReady?'—':`${orders.length}`, sub: `${capturedOrders.length} captured · ${failedOrders.length} failed · ${refundedOrders.length} refunded` },
+                  { label: IS_PRODUCTION_STORE?'Ordering Customers':'Total Customers', val: IS_PRODUCTION_STORE&&!liveOrderReady?'—':`${customers.length}`, sub: IS_PRODUCTION_STORE?'Customers with recorded orders':`${totalDownloads} PDF downloads delivered` },
                   { label: 'Published Products', val: `${publishedProductsCount}`, sub: `${products.length} total editions in catalog` },
                   { label: 'Active Mock Tests', val: `${activeMockTestsCount}`, sub: `${mockTests.reduce((s, t) => s + t.questions.length, 0)} questions indexed` },
                   { label: 'Pending Verifications', val: `${pendingVerificationsCount}`, sub: `${reviewQueue.filter((r) => r.status === 'under_review').length} editorial drafts waiting` },
@@ -804,7 +827,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                     <h2 className="text-sm font-semibold">Recent Transactions</h2>
                     <button
                       type="button"
-                      onClick={() => selectSection('payments')}
+                      onClick={() => selectSection('orders')}
                       className="inline-flex items-center gap-1 text-xs font-semibold text-[#8C6D14] hover:underline dark:text-[#D4AF37]"
                     >
                       <span>View Ledger</span>
@@ -832,7 +855,7 @@ export const AdminDashboard: React.FC<{ initialSection?: string }> = ({ initialS
                       {orders.length === 0 && (
                         <tr>
                           <td colSpan={4} className="px-5 py-6 text-center text-[#64748B]">
-                            No transactions recorded yet.
+                            {IS_PRODUCTION_STORE&&!liveOrderReady?(liveOrderError?'Live orders unavailable.':'Loading live orders…'):'No transactions recorded yet.'}
                           </td>
                         </tr>
                       )}
