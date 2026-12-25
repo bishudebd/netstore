@@ -76,9 +76,9 @@ export const HomePage: React.FC = () => {
                   className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-[#E8B73E]/10 blur-3xl"
                   aria-hidden="true"
                 />
-                <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-16 lg:px-8 lg:py-20">
-                  <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
-                    <div className="space-y-5 lg:col-span-6">
+                <div className="mx-auto max-w-7xl px-4 pt-3 pb-12 sm:px-6 sm:py-16 lg:px-8 lg:py-20">
+                  <div className="grid grid-cols-1 items-center gap-4 sm:gap-10 lg:grid-cols-12 lg:gap-12">
+                    <div className="flex flex-col gap-5 lg:col-span-6">
                       <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#F9D978]">
                         {section.badgeText || 'NEToday Store · Tripura & Northeast India'}
                       </p>
@@ -137,7 +137,7 @@ export const HomePage: React.FC = () => {
                           </AppLink>
                         )}
                       </div>
-                      <p className="text-xs text-[#CBD5E1]">
+                      <p className="hidden text-xs text-[#CBD5E1] sm:block">
                         By BorokFy Technologies · INR (₹){!IS_PRODUCTION_STORE && ' · Demo preview listings clearly labeled'}
                       </p>
                     </div>
