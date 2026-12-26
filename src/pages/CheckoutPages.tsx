@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Trash2,
   ArrowRight,
@@ -179,7 +179,8 @@ export const CheckoutPage: React.FC = () => {
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
   const [quote, setQuote] = useState<ServerQuoteResponse | null>(null);
-  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteLoading, setQuoteLoading] = useState(true);
+  const quoteRequestRef = useRef(0);
   const [quoteError, setQuoteError] = useState('');
   const [processing, setProcessing] = useState(false);
   const [idempotencyKey] = useState(() => `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
@@ -194,32 +195,37 @@ export const CheckoutPage: React.FC = () => {
   const productIds = cart.map((c) => c.productId);
 
   const loadQuote = async (code?: string) => {
-    if (productIds.length === 0) return;
+    const requestId = ++quoteRequestRef.current;
+    if (productIds.length === 0) {setQuoteLoading(false);setQuote(null);return;}
     setQuoteLoading(true);
     setQuoteError('');
     if (IS_PRODUCTION_STORE) setQuote(null);
+    let quoteTimeout: number | undefined;
     try {
-      const data = await fetchCheckoutQuote({
+      const data = await Promise.race([fetchCheckoutQuote({
         productIds,
         couponCode: code || undefined,
         customerEmail: email.includes('@') ? email.trim() : undefined,
-      });
-      if (data.quote) setQuote(data.quote);
-      if (!data.ok) {
-        setQuoteError(data.error || 'Could not apply coupon.');
+      }), new Promise<never>((_, reject) => { quoteTimeout = window.setTimeout(() => reject(new Error('Pricing request timed out')), 15000); })]);
+      if (requestId !== quoteRequestRef.current) return;
+      if (data.ok && data.quote) setQuote(data.quote);
+      if (!data.ok || !data.quote) {
+        setQuoteError(data.error || 'Could not check current prices. Please retry.');
       } else if (code) {
         setAppliedCoupon(code.trim().toUpperCase());
         notify(`Coupon ${code.trim().toUpperCase()} verified by server.`, 'success');
       }
     } catch {
-      setQuoteError('Unable to reach server pricing validator.');
+      if (requestId === quoteRequestRef.current) setQuoteError('Unable to reach the pricing server. Please retry.');
     } finally {
-      setQuoteLoading(false);
+      if (quoteTimeout !== undefined) window.clearTimeout(quoteTimeout);
+      if (requestId === quoteRequestRef.current) setQuoteLoading(false);
     }
   };
 
   useEffect(() => {
     void loadQuote();
+    return () => { quoteRequestRef.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productIds.join('|')]);
 
@@ -241,7 +247,7 @@ export const CheckoutPage: React.FC = () => {
 
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (IS_PRODUCTION_STORE && (!session?.emailVerified || !quote || quoteError)) {
+    if (IS_PRODUCTION_STORE && (!session?.emailVerified || !quote || quoteError || quoteLoading)) {
       notify('Sign in with a verified account and wait for the current price.', 'error');
       return;
     }
@@ -583,13 +589,13 @@ export const CheckoutPage: React.FC = () => {
                   </button>
                 </div>
               </div>}
-              {quoteLoading && <p className="text-sm">Checking current prices…</p>}
-              {quoteError && <p className="text-xs text-rose-600 dark:text-rose-400">{quoteError}</p>}
+              {(quoteLoading || (!quote && !quoteError)) && <p role="status" aria-live="polite" className="text-sm">Checking current prices…</p>}
+              {quoteError && <div role="alert" className="space-y-2"><p className="text-xs text-rose-600 dark:text-rose-400">{quoteError}</p><button type="button" disabled={quoteLoading || processing} onClick={() => void loadQuote(appliedCoupon || undefined)} className="rounded border border-[#D4AF37] px-3 py-2 text-xs font-semibold">Retry pricing</button></div>}
 
               <div className="space-y-2 border-t border-[#0B132B]/10 pt-4 text-sm tabular-nums dark:border-white/10">
                 <div className="flex justify-between text-[#64748B] dark:text-[#94A3B8]">
                   <span>Subtotal</span>
-                  <span>{formatINR(quote?.subtotalPaise ?? 0)}</span>
+                  <span>{quote && !quoteLoading ? formatINR(quote.subtotalPaise) : "—"}</span>
                 </div>
                 {(quote?.discountPaise ?? 0) > 0 && (
                   <div className="flex justify-between text-[#059669] dark:text-emerald-400">
@@ -605,7 +611,7 @@ export const CheckoutPage: React.FC = () => {
                 )}
                 <div className="flex justify-between border-t border-[#0B132B]/10 pt-3 text-base font-bold text-[#0B132B] dark:border-white/10 dark:text-[#FAF9F6]">
                   <span>Total Payable</span>
-                  <span className="font-editorial text-xl">{formatINR(quote?.totalPaise ?? 0)}</span>
+                  <span className="font-editorial text-xl">{quote && !quoteLoading ? formatINR(quote.totalPaise) : "—"}</span>
                 </div>
               </div>
 
@@ -618,6 +624,8 @@ export const CheckoutPage: React.FC = () => {
                 <span>
                   {processing
                     ? 'Preparing order...'
+                    : quoteLoading || (!quote && !quoteError)
+                      ? 'Checking current prices…'
                     : quote && quote.totalPaise === 0
                       ? 'Complete Free Order'
                       : 'Pay Securely with Razorpay'}
