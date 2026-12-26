@@ -6,7 +6,7 @@ import { ProductCover } from './ProductCover';
 import { AppLink } from './AppLink';
 
 export const CartDrawer: React.FC = () => {
-  const { cartDrawerOpen, setCartDrawerOpen, cart, products, removeFromCart } = useStore();
+  const { cartDrawerOpen, setCartDrawerOpen, cart, products, removeFromCart, cartChecking, cartHasHiddenItems, retryCart, removeHiddenCartItems } = useStore();
 
   if (!cartDrawerOpen) return null;
 
@@ -37,7 +37,15 @@ export const CartDrawer: React.FC = () => {
           </button>
         </div>
 
-        {items.length === 0 ? (
+        {cartChecking ? (
+          <p role="status" className="p-6 text-sm">Checking your bag…</p>
+        ) : cartHasHiddenItems ? (
+          <div className="p-6"><div className="space-y-3 text-sm text-[#64748B] dark:text-[#94A3B8]">
+          <p>Some saved editions could not be loaded. Your selections are kept until availability can be checked.</p>
+          <button type="button" className="rounded border border-[#D4AF37] px-3 py-2 font-semibold" onClick={retryCart}>Retry bag</button>
+          <button type="button" className="ml-2 rounded border border-current px-3 py-2 font-medium" onClick={removeHiddenCartItems}>Remove hidden items</button>
+        </div></div>
+        ) : items.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
             <ShoppingBag className="h-10 w-10 text-[#0B132B]/20 dark:text-[#D4AF37]/30" />
             <p className="font-editorial mt-4 text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">

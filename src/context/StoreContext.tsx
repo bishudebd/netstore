@@ -138,6 +138,33 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+// Keep persisted items separate from the visible catalogue. Only a definitive
+// live quote rejection may evict an otherwise well-formed saved item.
+function readSavedCart(): CartItem[] {
+  const saved = readStorage<unknown>(STORAGE_KEYS.cart, []);
+  if (!Array.isArray(saved)) return [];
+  const seen = new Set<string>();
+  return saved.flatMap((item) => {
+    const id = item?.productId;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id) || seen.has(id)) return [];
+    seen.add(id);
+    return [{ productId: id, quantity: 1 }];
+  });
+}
+
+async function checkCartAvailability(ids: string[]): Promise<'available' | 'unavailable' | 'unknown'> {
+  try {
+    const response = await fetch('/api/checkout/quote', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productIds: ids }), signal: AbortSignal.timeout(12000),
+    });
+    const data = await response.json();
+    if (response.ok && data.ok === true && data.quote) return 'available';
+    if (response.status === 409 && data.error === 'One or more editions are unavailable for secure delivery. Remove them and try again.') return 'unavailable';
+  } catch { /* Do not remove customer selections on temporary failures. */ }
+  return 'unknown';
+}
+
 interface StoreContextValue {
   route: AppRoute;
   navigate: (next: AppRoute, options?: { replace?: boolean }) => void;
@@ -170,6 +197,10 @@ interface StoreContextValue {
   categories: Category[];
   products: Product[];
   cart: CartItem[];
+  cartChecking: boolean;
+  cartHasHiddenItems: boolean;
+  retryCart: () => void;
+  removeHiddenCartItems: () => void;
   wishlist: string[];
   orders: Order[];
   entitlements: Entitlement[];
@@ -265,7 +296,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Store Data
   const [categories, setCategories] = useState<Category[]>(IS_PRODUCTION_STORE ? [] : INITIAL_CATEGORIES);
   const [products, setProducts] = useState<Product[]>(IS_PRODUCTION_STORE ? [] : INITIAL_PRODUCTS);
-  const [cart, setCart] = useState<CartItem[]>(() => readStorage(STORAGE_KEYS.cart, []));
+  const [savedCart, setCart] = useState<CartItem[]>(readSavedCart);
+  const [catalogLoading, setCatalogLoading] = useState(IS_PRODUCTION_STORE);
+  const [checkedCartKey, setCheckedCartKey] = useState('');
+  const [cartRetry, setCartRetry] = useState(0);
+  const cartIds = savedCart.map((item) => item.productId).join('|');
+  const cartKey = cartIds ? cartIds + ':' + cartRetry : '';
+  const cartChecking = IS_PRODUCTION_STORE && savedCart.length > 0 && (catalogLoading || checkedCartKey !== cartKey);
+  const cart = useMemo(() => IS_PRODUCTION_STORE
+    ? savedCart.filter((item) => products.some((product) => product.id === item.productId))
+    : savedCart, [savedCart, products]);
+  const cartHasHiddenItems = IS_PRODUCTION_STORE && savedCart.length > cart.length;
+  const removeHiddenCartItems = useCallback(() => {
+    setCart((prev) => prev.filter((item) => products.some((product) => product.id === item.productId)));
+  }, [products]);
   const [wishlist, setWishlist] = useState<string[]>(() => readStorage(STORAGE_KEYS.wishlist, IS_PRODUCTION_STORE ? [] : ['prod-tripura-gk-500']));
   const [orders, setOrders] = useState<Order[]>(IS_PRODUCTION_STORE ? [] : INITIAL_DEMO_ORDERS);
   const [entitlements, setEntitlements] = useState<Entitlement[]>(IS_PRODUCTION_STORE ? [] : INITIAL_DEMO_ENTITLEMENTS);
@@ -315,8 +359,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   useEffect(() => {
-    void refreshSiteConfig();
+    void refreshSiteConfig().finally(() => setCatalogLoading(false));
   }, [refreshSiteConfig]);
+
+  const retryCart = useCallback(() => {
+    setCatalogLoading(true);
+    setCartRetry((prev) => prev + 1);
+    void refreshSiteConfig().finally(() => setCatalogLoading(false));
+  }, [refreshSiteConfig]);
+
+  useEffect(() => {
+    if (!IS_PRODUCTION_STORE || !cartIds) { setCheckedCartKey(''); return; }
+    let cancelled = false;
+    const ids = cartIds.split('|');
+    void (async () => {
+      const unavailable = new Set<string>();
+      // The quote endpoint accepts up to 20 distinct IDs per request.
+      for (let start = 0; start < ids.length; start += 20) {
+        const batch = ids.slice(start, start + 20);
+        const result = await checkCartAvailability(batch);
+        if (cancelled) return;
+        if (result === 'unavailable') {
+          if (batch.length === 1) unavailable.add(batch[0]);
+          else {
+            const results = await Promise.all(batch.map((id) => checkCartAvailability([id])));
+            if (cancelled) return;
+            batch.forEach((id, index) => { if (results[index] === 'unavailable') unavailable.add(id); });
+          }
+        }
+      }
+      if (cancelled) return;
+      if (unavailable.size) {
+        setCart((prev) => prev.filter((item) => !unavailable.has(item.productId)));
+      }
+      setCheckedCartKey(cartKey);
+    })();
+    return () => { cancelled = true; };
+  }, [cartIds, cartKey]);
 
   useEffect(() => {
     applyAppearanceTokensToDocument(siteConfig.appearance);
@@ -377,8 +456,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [darkMode]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.cart, JSON.stringify(cart));
-  }, [cart]);
+    localStorage.setItem(STORAGE_KEYS.cart, JSON.stringify(savedCart));
+  }, [savedCart]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify(wishlist));
@@ -1226,6 +1305,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       categories,
       products,
       cart,
+      cartChecking,
+      cartHasHiddenItems,
+      retryCart,
+      removeHiddenCartItems,
       wishlist,
       orders,
       entitlements,
@@ -1307,6 +1390,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       categories,
       products,
       cart,
+      cartChecking,
+      cartHasHiddenItems,
+      retryCart,
+      removeHiddenCartItems,
       wishlist,
       orders,
       entitlements,
