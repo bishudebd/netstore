@@ -67,6 +67,11 @@ export const AdminQuestionBankPanel: React.FC<{
   const [catFilter, setCatFilter] = useState('all');
   const [diffFilter, setDiffFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [includeDeleted,setIncludeDeleted]=useState(false);
+  const [exporting,setExporting]=useState(false);
+  const [saveError,setSaveError]=useState('');
+  const [importBusy,setImportBusy]=useState(false);
+  const [previewKey,setPreviewKey]=useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Modal editor
@@ -109,6 +114,7 @@ export const AdminQuestionBankPanel: React.FC<{
       const res = await adminFetchQuestions({
         page,
         pageSize: 50,
+        includeDeleted,
         search,
         examCategoryId: catFilter,
         difficulty: diffFilter,
@@ -122,7 +128,7 @@ export const AdminQuestionBankPanel: React.FC<{
     } finally {
       setLoading(false);
     }
-  }, [page, search, catFilter, diffFilter, statusFilter, subTab]);
+  }, [page, search, catFilter, diffFilter, statusFilter, subTab,includeDeleted]);
 
   useEffect(() => {
     void loadMeta();
@@ -132,7 +138,7 @@ export const AdminQuestionBankPanel: React.FC<{
     void loadQuestions();
   }, [loadQuestions]);
 
-  useEffect(()=>{setSelectedIds([]);},[page,search,catFilter,diffFilter,statusFilter,subTab]);
+  useEffect(()=>{setSelectedIds([]);},[page,search,catFilter,diffFilter,statusFilter,subTab,includeDeleted]);
 
   const flash = (kind: 'ok' | 'err', msg: string) => {
     setFeedback({ kind, msg });
@@ -140,13 +146,14 @@ export const AdminQuestionBankPanel: React.FC<{
   };
 
   const openNewQuestion = () => {
+    setSaveError('');
     setEditing({
       examCategoryId: categories[0]?.id || '',
       subjectName: subjects[0]?.name || 'General Knowledge',
       questionType: 'single_mcq',
       questionText: '',
       options: [
-        { id: 'o0', index: 0, text: '', isCorrect: true },
+        { id: 'o0', index: 0, text: '', isCorrect: false },
         { id: 'o1', index: 1, text: '', isCorrect: false },
         { id: 'o2', index: 2, text: '', isCorrect: false },
         { id: 'o3', index: 3, text: '', isCorrect: false },
@@ -165,6 +172,7 @@ export const AdminQuestionBankPanel: React.FC<{
   const saveQuestion = async () => {
     if (!editing) return;
     setSavingQ(true);
+    setSaveError('');
     try {
       const payload = {
         ...editing,
@@ -176,18 +184,23 @@ export const AdminQuestionBankPanel: React.FC<{
         ? await adminUpdateQuestion(editing.id, payload)
         : await adminCreateQuestion(payload);
       if (!res.ok) {
-        flash('err', res.error || 'Could not save question.');
+        setSaveError(res.error || 'Could not save question.');
         return;
       }
       flash('ok', editing.id ? 'Question updated & revision logged.' : 'Question added to bank (Draft / Pending Review).');
       setEditing(null);
       await loadQuestions();
-    } finally {
+    } catch {setSaveError('Could not connect to the server. Retry shortly.');} finally {
       setSavingQ(false);
     }
   };
 
+  const importKey=JSON.stringify([impFormat,impData,impCatId,impTargetStatus]);
+  useEffect(()=>{setImpPreview(null);},[importKey]);
   const handleImportPreview = async () => {
+    if(importBusy)return;
+    setImportBusy(true);setImpPreview(null);
+    try {
     const res = await adminImportPreview({
       format: impFormat,
       data: impData,
@@ -198,10 +211,14 @@ export const AdminQuestionBankPanel: React.FC<{
       flash('err', res.error || 'Failed to parse import file.');
       return;
     }
-    setImpPreview({ summary: res.summary, preview: res.preview });
+    setImpPreview({ summary: res.summary, preview: res.preview });setPreviewKey(importKey);
+    }catch{flash('err','Could not check the import file. Retry shortly.');}finally{setImportBusy(false);}
   };
 
   const handleImportCommit = async () => {
+    if(importBusy||!impPreview||previewKey!==importKey){flash('err','Preview the current file first.');return;}
+    setImportBusy(true);
+    try {
     const res = await adminImportCommit({
       format: impFormat,
       data: impData,
@@ -217,6 +234,7 @@ export const AdminQuestionBankPanel: React.FC<{
     setImpPreview(null);
     setSubTab('verify');
     await loadQuestions();
+    }catch{flash('err','Import could not be completed. Retry the preview.');}finally{setImportBusy(false);}
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -275,12 +293,20 @@ export const AdminQuestionBankPanel: React.FC<{
     }catch{setReviewError('Could not connect to the batch review API. Please retry.');}finally{setReviewBusy(false);}
   };
 
-  const exportCsv = () => {
-    const a = document.createElement('a');
-    a.href = '/api/admin/exams/questions/export?format=csv';
-    a.download = 'netdigital-question-bank.csv';
-    a.click();
+  const exportCsv = async () => {
+    if(exporting)return;setExporting(true);
+    try{
+      const rows:QuestionBankRecord[]=[];
+      let current=1,totalPages=1;
+      do{const res=await adminFetchQuestions({page:current,pageSize:100});if(!res.ok)throw new Error('Could not export the question bank.');rows.push(...res.items);totalPages=res.totalPages;current++;}while(current<=totalPages);
+      const labels=Array.from({length:10},(_,i)=>String.fromCharCode(97+i));
+      const header=['exam_category_id','question_type','subject','topic','difficulty','question_text',...labels.map(l=>'option_'+l),'correct_answer','numerical_answer','numerical_tolerance','explanation','source_reference','source_publication_date','exam_year','positive_marks','negative_marks','language','tags','verification_status'];
+      const cell=(v:unknown)=>{let s=String(v??'');if(typeof v==='string'&&/^\s*[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+      const csv=[header,...rows.map(q=>[q.examCategoryId,q.questionType,q.subjectName,q.topicName,q.difficulty,q.questionText,...labels.map((_,i)=>q.options?.find(o=>o.index===i)?.text||''),q.options?.filter(o=>o.isCorrect).map(o=>String.fromCharCode(65+o.index)).join(',')||'',q.numericalAnswer,q.numericalTolerance,q.explanation,q.sourceReference,q.sourcePublicationDate,q.examYear,q.positiveMarks,q.negativeMarks,q.language,q.tags?.join('|'),q.verificationStatus])].map(r=>r.map(cell).join(',')).join('\r\n');
+      const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='netoday-question-bank.csv';a.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);flash('ok','Exported '+rows.length+' question(s).');
+    }catch(e){flash('err',e instanceof Error?e.message:'Export failed.');}finally{setExporting(false);}
   };
+
 
   return (
     <div className="space-y-5">
@@ -307,7 +333,7 @@ export const AdminQuestionBankPanel: React.FC<{
           </button>
           <button
             type="button"
-            onClick={exportCsv}
+            disabled={exporting} onClick={exportCsv}
             className="inline-flex min-h-[40px] items-center gap-1.5 border border-[#0B132B]/20 px-3 text-xs font-medium hover:bg-[#0B132B]/5 dark:border-white/20"
           >
             <Download className="h-3.5 w-3.5" /> Export CSV
@@ -395,11 +421,11 @@ export const AdminQuestionBankPanel: React.FC<{
           />
 
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={handleImportPreview} className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
+            <button type="button" disabled={importBusy} onClick={handleImportPreview} className="inline-flex min-h-[40px] items-center gap-1.5 bg-[#0B132B] px-4 text-xs font-semibold text-[#FAF9F6] dark:bg-[#D4AF37] dark:text-[#0B132B]">
               Preview & Validate
             </button>
             {impPreview && (impPreview.summary.validCount + impPreview.summary.warningCount) > 0 && (
-              <button type="button" onClick={handleImportCommit} className="inline-flex min-h-[40px] items-center gap-1.5 bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800">
+              <button type="button" disabled={importBusy||previewKey!==importKey} onClick={handleImportCommit} className="inline-flex min-h-[40px] items-center gap-1.5 bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 Commit {impPreview.summary.validCount + impPreview.summary.warningCount} Safe Row(s)
               </button>
@@ -475,6 +501,7 @@ export const AdminQuestionBankPanel: React.FC<{
               <option value="published">Published</option>
               <option value="rejected">Rejected</option>
             </select>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={includeDeleted} onChange={e=>{setIncludeDeleted(e.target.checked);setPage(1);}}/> Show deleted</label>
           </div>
 
           {selectedIds.length > 0 && (
@@ -538,23 +565,23 @@ export const AdminQuestionBankPanel: React.FC<{
                     <td className="px-3 py-3 font-mono text-[11px]">+{q.positiveMarks} / -{q.negativeMarks}</td>
                     <td className="px-3 py-3">
                       <span className={`inline-block px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_BADGE[q.verificationStatus]}`}>
-                        {q.verificationStatus.replace('_', ' ')}
+                        {q.deletedAt?'Deleted':q.verificationStatus.replace('_', ' ')}
                       </span>
                     </td>
                     <td className="px-3 py-3 text-right">
                       <div className="inline-flex items-center gap-1">
-                        <button type="button" title="Verify / Review" onClick={() => openVerify(q)} className="border border-[#D4AF37]/40 p-1.5 text-[#8C6D14] hover:bg-[#D4AF37]/10 dark:text-[#D4AF37]">
+                        <button type="button" title="Verify / Review" disabled={Boolean(q.deletedAt)} onClick={() => openVerify(q)} className="border border-[#D4AF37]/40 p-1.5 text-[#8C6D14] hover:bg-[#D4AF37]/10 dark:text-[#D4AF37]">
                           <ShieldCheck className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" title="Edit" onClick={() => setEditing(q)} className="border border-[#0B132B]/15 p-1.5 hover:bg-[#0B132B]/5 dark:border-white/20">
+                        <button type="button" title="Edit" disabled={Boolean(q.deletedAt)} onClick={() => {setSaveError('');setEditing(q);}} className="border border-[#0B132B]/15 p-1.5 hover:bg-[#0B132B]/5 dark:border-white/20">
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
                           title={q.deletedAt ? 'Restore' : 'Delete'}
                           onClick={async () => {
-                            await adminQuestionAction(q.id, q.deletedAt ? 'restore' : 'delete');
-                            await loadQuestions();
+                            if(!q.deletedAt&&!window.confirm('Move this question to deleted items? It can be restored.'))return;
+                            try{const r=await adminQuestionAction(q.id,q.deletedAt?'restore':'delete');if(!r.ok){flash('err',r.error||'Question action failed.');return;}flash('ok',q.deletedAt?'Question restored for review.':'Question moved to deleted items.');setSelectedIds([]);await loadQuestions();}catch{flash('err','Could not connect to the server.');}
                           }}
                           className="border border-[#0B132B]/15 p-1.5 text-rose-700 hover:bg-rose-50 dark:border-white/20 dark:text-rose-300"
                         >
@@ -661,6 +688,7 @@ export const AdminQuestionBankPanel: React.FC<{
               <input type="number" placeholder="Exam Year" value={editing.examYear ?? ''} onChange={(e) => setEditing({ ...editing, examYear: e.target.value ? Number(e.target.value) : null })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
               <input placeholder="Source Reference" value={editing.sourceReference || ''} onChange={(e) => setEditing({ ...editing, sourceReference: e.target.value })} className="min-h-[38px] border px-2.5 bg-[#FAF9F6] dark:bg-[#0B132B]" />
             </div>
+            {saveError&&<p role="alert" className="border border-rose-300 bg-rose-50 p-2 text-xs text-rose-800">{saveError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setEditing(null)} className="border px-4 py-2 text-xs">Cancel</button>
               <button type="button" disabled={savingQ} onClick={saveQuestion} className="bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] disabled:opacity-50 dark:bg-[#D4AF37] dark:text-[#0B132B]">
@@ -719,7 +747,7 @@ export const AdminQuestionBankPanel: React.FC<{
               </p>
               <div className="flex gap-2">
                 <input placeholder="Audit reason for rescore..." value={rescoreReason} onChange={(e) => setRescoreReason(e.target.value)} className="flex-1 border px-2.5 py-1.5 text-xs bg-[#FAF9F6] dark:bg-[#0B132B]" />
-                <button type="button" disabled={rescoreReason.trim().length < 5} onClick={submitRescore} className="bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Rescore Attempts</button>
+                <button type="button" disabled title="Historical student results are preserved; production rescoring is not enabled." onClick={submitRescore} className="bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Rescore unavailable</button>
               </div>
             </div>
           </div>

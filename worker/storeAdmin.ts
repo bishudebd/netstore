@@ -6,6 +6,7 @@ import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' 
 import { ALL_PERMISSIONS, DEFAULT_ROLE_MATRIX, type PermissionKey, type RoleMatrix } from '../src/shared/siteBuilder.ts';
 import { validateCategoryPayload, wouldCreateCategoryCycle, type ExtendedCategoryRecord } from '../src/shared/productCatalog.ts';
 import { isSupabaseConfigured, supabaseRest, verifySupabaseUser, supabaseRpc } from './supabase.ts';
+import {parseCsvRows,validateBulkImportRows,computeQuestionContentHash,sanitizeExamUrl} from '../src/shared/examEngine.ts';
 import type { Env, AuthenticatedUser } from './types.ts';
 import type { CommerceOrder, InvoiceRecord } from '../src/shared/commerce.ts';
 import { gatewaySettings, testLiveGateway } from './paymentGateway.ts';
@@ -189,12 +190,67 @@ async function examRead(env:Env, url:URL, json:Json):Promise<Response>{
 
 // Mock-test approval is separate from factual approval of individual questions.
 // Only a verified Super Admin may approve the test; never auto-publish or change answer keys.
+
+// Live question management: only the authenticated Super Admin may write.
+function normalizeQuestion(input:Row):Row {
+  const q={...input};
+  const clean=(v:unknown)=>String(v??'').trim();
+  const num=(v:unknown,def:number,min:number,max:number)=>{const n=v===undefined||v===null||v===''?def:Number(v);if(!Number.isFinite(n)||n<min||n>max)throw new Error('Invalid marks or numerical value.');return n;};
+  q.examCategoryId=clean(q.examCategoryId);q.subjectName=clean(q.subjectName)||'General Knowledge';q.topicName=clean(q.topicName);
+  q.questionText=clean(q.questionText);q.questionType=clean(q.questionType)||'single_mcq';
+  if(!safeId(String(q.examCategoryId))||String(q.questionText).length<3||String(q.questionText).length>5000||String(q.subjectName).length<2||String(q.subjectName).length>120||String(q.topicName).length>140)throw new Error('Choose a category and enter a valid question, subject and topic.');
+  if(!['single_mcq','multiple_mcq','numerical','passage','image_mcq'].includes(String(q.questionType)))throw new Error('Invalid question type.');
+  q.difficulty=clean(q.difficulty)||'medium';if(!['easy','medium','hard'].includes(String(q.difficulty)))throw new Error('Invalid difficulty.');
+  q.positiveMarks=num(q.positiveMarks,1,0.01,9999);q.negativeMarks=num(q.negativeMarks,0.25,0,9999);q.numericalTolerance=num(q.numericalTolerance,0,0,9999);
+  if(q.examYear!==undefined&&q.examYear!==null&&q.examYear!==''){q.examYear=num(q.examYear,0,1990,2100);if(!Number.isInteger(q.examYear))throw new Error('Invalid exam year.');}else q.examYear=null;
+  const url=(v:unknown)=>{const s=clean(v);if(!s)return undefined;const u=sanitizeExamUrl(s);if(!u)throw new Error('Invalid image URL.');return u;};
+  q.questionImageUrl=url(q.questionImageUrl);q.language=clean(q.language)||'English';q.explanation=clean(q.explanation);q.sourceReference=clean(q.sourceReference);q.tags=Array.isArray(q.tags)?q.tags.map(clean).filter(Boolean).slice(0,12):[];
+  if(q.sourcePublicationDate&&!/^\d{4}-\d{2}-\d{2}$/.test(String(q.sourcePublicationDate)))throw new Error('Source date must be YYYY-MM-DD.');
+  let opts:Row[]=[];
+  if(q.questionType==='numerical'){if(q.numericalAnswer===undefined||q.numericalAnswer===null||q.numericalAnswer==='')throw new Error('Enter the numerical answer.');q.numericalAnswer=num(q.numericalAnswer,0,-999999999999,999999999999);}
+  else {q.numericalAnswer=null;if(!Array.isArray(q.options))throw new Error('Answer options are required.');opts=q.options.map((o:unknown)=>{if(!o||typeof o!=='object')throw new Error('Invalid option.');const x=o as Row;return {text:clean(x.text),imageUrl:url(x.imageUrl),isCorrect:x.isCorrect===true};});if(opts.length<2||opts.length>10||opts.some(o=>!o.text&&!o.imageUrl))throw new Error('Enter all 2–10 answer options.');const correct=opts.filter(o=>o.isCorrect).length;if(correct<1||(q.questionType!=='multiple_mcq'&&correct!==1))throw new Error('Select a valid correct answer.');}
+  q.options=opts;q.contentHash=computeQuestionContentHash(String(q.questionText),opts.map(o=>String(o.text||o.imageUrl||'')),q.numericalAnswer as number|null);q.verificationStatus=q.verificationStatus==='draft'?'draft':'pending_review';return q;
+}
+async function manageLiveQuestions(request:Request,env:Env,url:URL,json:Json,actor:Actor):Promise<Response>{
+ const headers={'Cache-Control':'no-store'};const fail=(error:string,status=400)=>json({ok:false,error},status,headers);
+ const method=request.method.toUpperCase(),slug=url.pathname.split('/').slice(5),id=slug[0]||null;
+ if(slug[1]==='rescore')return fail('Historical results are preserved. Audited production rescoring is not enabled.',409);
+ const body=await request.json().catch(()=>null) as Row|null;if(!body||typeof body!=='object'||Array.isArray(body))return fail('Invalid request.');
+ const write=async(action:string,target:string|null,rows:Row[])=>{const res=await supabaseRpc(env,'netoday_question_manage_v1',{p_action:action,p_id:target,p_rows:rows,p_actor_email:actor.email,p_actor_role:actor.role});if(!res.ok)return {ok:false,error:'Database could not save the question. Check field values and retry.'};return examOne(res.data);};
+ if(id&&(id==='import-preview'||id==='import-commit')){
+  if(method!=='POST')return fail('Method not allowed.',405);
+  const data=typeof body.data==='string'?body.data:'';if(!data.trim()||data.length>2000000||!safeId(String(body.examCategoryId||'')))return fail('Choose a category and supply a valid import file (maximum 2 MB).');
+  let rows:Row[];try{const parsed=body.format==='csv'?parseCsvRows(data.replace(/^\uFEFF/,'')):body.format==='json'?JSON.parse(data):null;if(!Array.isArray(parsed)||!parsed.length||parsed.length>500||parsed.some(r=>!r||typeof r!=='object'||Array.isArray(r)))return fail('Import 1–500 question objects in CSV or JSON format.');rows=parsed;}catch{return fail('Invalid CSV or JSON.');}
+  const cat=await supabaseRest<Row[]>(env,'exam_categories?id=eq.'+encodeURIComponent(String(body.examCategoryId))+'&deleted_at=is.null&select=id&limit=1');if(!cat.ok||!cat.data?.length)return fail('Exam category is unavailable.');
+  const hashes=new Set<string>();for(let offset=0;offset<20000;offset+=1000){const data=await supabaseRest<Row[]>(env,'question_bank?deleted_at=is.null&select=content_hash&order=id.asc&limit=1000&offset='+offset);if(!data.ok||!data.data)return fail('Could not check question duplicates.',502);for(const q of data.data)hashes.add(String(q.content_hash));if(data.data.length<1000)break;if(offset===19000)return fail('Question bank is too large for this import preview.');}
+  const targetStatus=body.targetStatus==='draft'?'draft':'pending_review';
+  const normalizedRows=rows.map(r=>{const o={...r,exam_category_id:String(body.examCategoryId)} as Row;const type=String(o.question_type??o.type??'single_mcq').trim().toLowerCase();if(type!=='numerical'){
+   const opts=Array.isArray(o.options)?o.options:Array.from({length:10},(_,i)=>o['option_'+String.fromCharCode(97+i)]??o[String.fromCharCode(97+i)]??o['option'+String.fromCharCode(97+i)]??'');
+   let last=-1;opts.forEach((x:unknown,i:number)=>{if(typeof x==='string'?Boolean(x.trim()):Boolean(x&&typeof x==='object'&&String((x as Row).text??'').trim()))last=i;});const trimmed=opts.slice(0,last+1);
+   if(trimmed.some((x:unknown)=>typeof x==='string'?!x.trim():!x||typeof x!=='object'||!String((x as Row).text??'').trim()))o.__invalid='Options must be consecutive, with no blank gaps.';
+   o.options=trimmed;const answer=o.correct_answer??o.answer_index??o.answer??o.correct;if(answer===undefined&&trimmed.some((x:unknown)=>x&&typeof x==='object'&&(x as Row).isCorrect===true))o.correct_answer=trimmed.map((x:unknown,i:number)=>x&&typeof x==='object'&&(x as Row).isCorrect===true?String.fromCharCode(65+i):'').filter(Boolean).join(',');
+   const ans=String(o.correct_answer??answer??'').trim().toUpperCase();if(!ans.split(/[,;|/\s]+/).every(v=>/^[A-J]$/.test(v)&&v.charCodeAt(0)-65<trimmed.length))o.__invalid='Use explicit A–J letters for the correct answer.';
+   }return o;});
+  const preview=validateBulkImportRows(normalizedRows,hashes,String(body.examCategoryId),String(body.subjectId||''),String(body.subjectName||'General Knowledge'),targetStatus).map(p=>{try{if(p.raw.__invalid)throw new Error(String(p.raw.__invalid));if(p.normalized)normalizeQuestion(p.normalized as unknown as Row);return p;}catch(e){return {...p,status:'error' as const,errors:[...p.errors,e instanceof Error?e.message:'Invalid question.'],normalized:undefined};}});
+  const summary={totalRows:preview.length,validCount:preview.filter(p=>p.status==='valid').length,warningCount:preview.filter(p=>p.status==='warning').length,duplicateCount:preview.filter(p=>p.status==='duplicate').length,errorCount:preview.filter(p=>p.status==='error').length};
+  if(id==='import-preview')return json({ok:true,summary,preview},200,headers);
+  const selected=preview.filter(p=>p.normalized&&(p.status==='valid'||(p.status==='warning'&&body.includeWarnings===true))).map(p=>normalizeQuestion(p.normalized as unknown as Row));
+  if(!selected.length)return fail('No valid new questions to import. Review the preview.');
+  const result=await write('import',null,selected);if(!result.ok)return fail(String(result.error||'Import failed.'),409);
+  return json({...result,forcedStatus:targetStatus,skippedDuplicates:summary.duplicateCount+Number(result.skippedDuplicates||0),skippedErrors:summary.errorCount+preview.filter(p=>p.status==='warning'&&body.includeWarnings!==true).length},200,headers);
+ }
+ if(slug[1]==='action'&&method==='POST'){const action=String(body.action||'');if(!['delete','restore','submit-review'].includes(action))return fail('Unknown question action.');const r=await write(action,id,[]);return r.ok?json(r,200,headers):fail(String(r.error||'Action failed.'),409);}
+ if((!id&&method==='POST')||(id&&method==='PUT'&&!slug[1])){let q:Row;try{q=normalizeQuestion(body);}catch(e){return fail(e instanceof Error?e.message:'Invalid question.');}const r=await write(id?'edit':'create',id,[q]);return r.ok?json(r,id?200:201,headers):fail(String(r.error||'Save failed.'),409);}
+ return fail('Method not allowed.',405);
+}
+
 async function verifyLiveMockTest(request:Request,env:Env,id:string,json:Json,actor:Actor):Promise<Response>{
   const headers={'Cache-Control':'no-store'};
   const fail=(error:string,status=400)=>json({ok:false,error},status,headers);
   if(!safeId(id))return fail('Invalid mock test ID.');
   const body=await request.json().catch(()=>null) as {action?:unknown;notes?:unknown}|null;
   if(!body||typeof body.action!=='string')return fail('A mock test action is required.');
+  if(body.action==='unpublish'){const r=await supabaseRpc(env,'netoday_question_manage_v1',{p_action:'unpublish-test',p_id:id,p_rows:[],p_actor_email:actor.email,p_actor_role:actor.role});if(!r.ok)return fail('Could not unpublish the test.',502);const data=examOne(r.data);return data.ok?json(data,200,headers):fail(String(data.error||'Could not unpublish.'),409);}
   if(body.action==='publish'){
     const r=await supabaseRpc(env,'netoday_cbt_v1',{p_action:'publish',p_user_id:'admin:'+actor.id,p_email:actor.email,p_display_name:'Super Admin',p_target:id,p_payload:{}});
     if(!r.ok)return fail('Could not publish the mock test.',502);
@@ -315,11 +371,13 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
   const orderRoute=(env.STORE_MODE||'demo').toLowerCase()==='live'&&(path==='/api/admin/orders'||path==='/api/admin/orders/export'||/^\/api\/admin\/orders\/ORD-[a-f0-9]{32}\/invoice$/.test(path));
   const examRoute=method==='GET'&&(env.STORE_MODE||'demo').toLowerCase()==='live'&&path.startsWith('/api/admin/exams/')&&examReadPaths.has(path.split('/').pop()||'');
   const mockTestAction=(env.STORE_MODE||'demo').toLowerCase()==='live'?path.match(/^\/api\/admin\/exams\/tests\/([a-zA-Z0-9_-]{1,80})\/action$/):null;
+  const qbMatch=path.match(/^\/api\/admin\/exams\/questions\/([a-zA-Z0-9_-]{1,80})(?:\/(action|rescore))?$/);
+  const questionManage=(env.STORE_MODE||'demo').toLowerCase()==='live'&&((path==='/api/admin/exams/questions'&&method==='POST')||!!(qbMatch&&((method==='PUT'&&!qbMatch[2])||(method==='POST'&&(['import-preview','import-commit'].includes(qbMatch[1])||qbMatch[2])))));
   const questionReview=(env.STORE_MODE||'demo').toLowerCase()==='live'?(path==='/api/admin/exams/questions/batch-verify'?{id:null}:path.match(/^\/api\/admin\/exams\/questions\/([a-zA-Z0-9_-]{1,80})\/verify$/)?{id:path.split('/')[5]}:null):null;
   const productRoute=productAdminRoute(path);
   const mediaRoute=mediaAdminRoute(path);
   const cmsRoute=cmsAdminRoute(path);
-  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute&&!examRoute&&!mockTestAction&&!questionReview) return null;
+  if (!categoryRoute&&!staffRoute&&!me&&!productRoute&&!mediaRoute&&!cmsRoute&&!gatewayRoute&&!orderRoute&&!examRoute&&!mockTestAction&&!questionReview&&!questionManage) return null;
   if (!isSupabaseConfigured(env)) return json({ok:false,error:'Database connection unavailable.'},503);
   const actor=await actorFor(request,env);
   if (!actor) return json({ok:false,error:'Sign in with your verified account.'},401);
@@ -327,6 +385,7 @@ export async function handleStoreAdmin(request:Request,env:Env,url:URL,json:Json
     if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
     try{return await reviewLiveQuestions(request,env,url,json,actor,questionReview.id);}catch{return json({ok:false,error:'Could not complete question verification. Please retry.'},502,{'Cache-Control':'no-store'});}
   }
+  if(questionManage){if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});try{return await manageLiveQuestions(request,env,url,json,actor);}catch{return json({ok:false,error:'Could not complete question management. Retry shortly.'},502,{'Cache-Control':'no-store'});}}
   if(mockTestAction){
     if(actor.role!=='super_admin')return json({ok:false,error:'Super Admin access required.'},403,{'Cache-Control':'no-store'});
     if(method!=='POST')return json({ok:false,error:'Method not allowed.'},405,{'Cache-Control':'no-store'});
