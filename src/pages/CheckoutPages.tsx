@@ -24,7 +24,7 @@ import { normalizeCheckoutPhone, type InvoiceRecord } from '../shared/commerce';
 import { InvoiceModal } from '../components/InvoiceModal';
 
 export const CartPage: React.FC = () => {
-  const { cart, products, removeFromCart } = useStore();
+  const { cart, products, removeFromCart, cartChecking, cartHasHiddenItems, retryCart, removeHiddenCartItems } = useStore();
   const items = cart
     .map((ci) => products.find((p) => p.id === ci.productId))
     .filter((p): p is NonNullable<typeof p> => Boolean(p));
@@ -40,7 +40,15 @@ export const CartPage: React.FC = () => {
         Shopping Bag
       </h1>
 
-      {items.length === 0 ? (
+      {cartChecking ? (
+        <p role="status" className="mt-6 text-sm">Checking your bag…</p>
+      ) : cartHasHiddenItems ? (
+        <div className="mt-6"><div className="space-y-3 text-sm text-[#64748B] dark:text-[#94A3B8]">
+          <p>Some saved editions could not be loaded. Your selections are kept until availability can be checked.</p>
+          <button type="button" className="rounded border border-[#D4AF37] px-3 py-2 font-semibold" onClick={retryCart}>Retry bag</button>
+          <button type="button" className="ml-2 rounded border border-current px-3 py-2 font-medium" onClick={removeHiddenCartItems}>Remove hidden items</button>
+        </div></div>
+      ) : items.length === 0 ? (
         <div className="mt-10 border border-[#0B132B]/10 bg-white p-12 text-center dark:border-white/10 dark:bg-[#0E1833]">
           <p className="font-editorial text-xl font-semibold text-[#0B132B] dark:text-[#FAF9F6]">
             Your bag is empty
@@ -165,6 +173,10 @@ function toLegacyOrderItems(quote: ServerQuoteResponse) {
 export const CheckoutPage: React.FC = () => {
   const {
     cart,
+    cartChecking,
+    cartHasHiddenItems,
+    retryCart,
+    removeHiddenCartItems,
     session,
     clearCart,
     recordCompletedOrder,
@@ -196,7 +208,7 @@ export const CheckoutPage: React.FC = () => {
 
   const loadQuote = async (code?: string) => {
     const requestId = ++quoteRequestRef.current;
-    if (productIds.length === 0) {setQuoteLoading(false);setQuote(null);return;}
+    if (cartChecking || cartHasHiddenItems || productIds.length === 0) {setQuoteLoading(cartChecking);setQuote(null);setQuoteError('');return;}
     setQuoteLoading(true);
     setQuoteError('');
     if (IS_PRODUCTION_STORE) setQuote(null);
@@ -227,7 +239,17 @@ export const CheckoutPage: React.FC = () => {
     void loadQuote();
     return () => { quoteRequestRef.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [productIds.join('|')]);
+  }, [productIds.join('|'), cartChecking, cartHasHiddenItems]);
+
+  if ((cartChecking || cartHasHiddenItems) && !pendingDemoOrder) {
+    return <div className="mx-auto max-w-3xl px-4 py-8 text-center">
+      {cartChecking ? <p role="status" aria-live="polite">Checking your bag…</p> : <div className="space-y-3 text-sm text-[#64748B] dark:text-[#94A3B8]">
+          <p>Some saved editions could not be loaded. Your selections are kept until availability can be checked.</p>
+          <button type="button" className="rounded border border-[#D4AF37] px-3 py-2 font-semibold" onClick={retryCart}>Retry bag</button>
+          <button type="button" className="ml-2 rounded border border-current px-3 py-2 font-medium" onClick={removeHiddenCartItems}>Remove hidden items</button>
+        </div>}
+    </div>;
+  }
 
   if (cart.length === 0 && !pendingDemoOrder) {
     return (
@@ -590,7 +612,7 @@ export const CheckoutPage: React.FC = () => {
                 </div>
               </div>}
               {(quoteLoading || (!quote && !quoteError)) && <p role="status" aria-live="polite" className="text-sm">Checking current prices…</p>}
-              {quoteError && <div role="alert" className="space-y-2"><p className="text-xs text-rose-600 dark:text-rose-400">{quoteError}</p><button type="button" disabled={quoteLoading || processing} onClick={() => void loadQuote(appliedCoupon || undefined)} className="rounded border border-[#D4AF37] px-3 py-2 text-xs font-semibold">Retry pricing</button></div>}
+              {quoteError && <div role="alert" className="space-y-2"><p className="text-xs text-rose-600 dark:text-rose-400">{quoteError}</p><button type="button" disabled={quoteLoading || processing} onClick={() => { if (IS_PRODUCTION_STORE && quoteError.includes('unavailable for secure delivery')) retryCart(); else void loadQuote(appliedCoupon || undefined); }} className="rounded border border-[#D4AF37] px-3 py-2 text-xs font-semibold">Retry pricing</button><AppLink to={{ page: 'cart' }} className="ml-3 text-xs underline">Review bag</AppLink></div>}
 
               <div className="space-y-2 border-t border-[#0B132B]/10 pt-4 text-sm tabular-nums dark:border-white/10">
                 <div className="flex justify-between text-[#64748B] dark:text-[#94A3B8]">
