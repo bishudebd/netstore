@@ -81,13 +81,20 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
-          globIgnores: ['**/src/assets/images/**', '**/AdminCharts-*.js'],
+          globIgnores: ['**/src/assets/images/**', '**/AdminCharts-*.js', '**/index.html'],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
+          // Navigation must use the latest Worker-rendered HTML; never serve a stale checkout shell.
+          navigateFallback: null,
+
           runtimeCaching: [
+            // Fresh HTML for every online navigation, with an explicit offline page on network failure.
+            {
+              urlPattern: ({ request, url }) => request.mode === 'navigate' && !url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+              options: { precacheFallback: { fallbackURL: '/offline.html' } },
+            },
             // Never cache authenticated, payment, download, admin, AI, cron, or PDF traffic
             {
               urlPattern: ({ url }) =>
