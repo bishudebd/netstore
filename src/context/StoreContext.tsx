@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   doc,
   getDoc,
@@ -165,6 +165,8 @@ async function checkCartAvailability(ids: string[]): Promise<'available' | 'unav
   return 'unknown';
 }
 
+export type CatalogLoadState = 'loading' | 'ready' | 'error';
+
 interface StoreContextValue {
   route: AppRoute;
   navigate: (next: AppRoute, options?: { replace?: boolean }) => void;
@@ -196,6 +198,8 @@ interface StoreContextValue {
   // Store Data
   categories: Category[];
   products: Product[];
+  productsLoadState: CatalogLoadState;
+  categoriesLoadState: CatalogLoadState;
   cart: CartItem[];
   cartChecking: boolean;
   cartHasHiddenItems: boolean;
@@ -297,12 +301,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [categories, setCategories] = useState<Category[]>(IS_PRODUCTION_STORE ? [] : INITIAL_CATEGORIES);
   const [products, setProducts] = useState<Product[]>(IS_PRODUCTION_STORE ? [] : INITIAL_PRODUCTS);
   const [savedCart, setCart] = useState<CartItem[]>(readSavedCart);
-  const [catalogLoading, setCatalogLoading] = useState(IS_PRODUCTION_STORE);
+  const [productsLoadState, setProductsLoadState] = useState<CatalogLoadState>(IS_PRODUCTION_STORE ? 'loading' : 'ready');
+  const [categoriesLoadState, setCategoriesLoadState] = useState<CatalogLoadState>(IS_PRODUCTION_STORE ? 'loading' : 'ready');
+  const catalogRequest = useRef(0);
   const [checkedCartKey, setCheckedCartKey] = useState('');
   const [cartRetry, setCartRetry] = useState(0);
   const cartIds = savedCart.map((item) => item.productId).join('|');
   const cartKey = cartIds ? cartIds + ':' + cartRetry : '';
-  const cartChecking = IS_PRODUCTION_STORE && savedCart.length > 0 && (catalogLoading || checkedCartKey !== cartKey);
+  const cartChecking = IS_PRODUCTION_STORE && savedCart.length > 0 && (productsLoadState === 'loading' || checkedCartKey !== cartKey);
   const cart = useMemo(() => IS_PRODUCTION_STORE
     ? savedCart.filter((item) => products.some((product) => product.id === item.productId))
     : savedCart, [savedCart, products]);
@@ -347,25 +353,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeCampaigns, setActiveCampaigns] = useState<MarketingCampaign[]>([]);
 
   const refreshSiteConfig = useCallback(async () => {
-    const [res, liveProducts, liveCategories] = await Promise.all([
-      fetchPublicSiteConfig(),
-      fetchPublicProducts(),
-      fetchPublicCategories(),
+    const request = ++catalogRequest.current;
+    if (IS_PRODUCTION_STORE) {
+      setProductsLoadState('loading');
+      setCategoriesLoadState('loading');
+    }
+    // Resolve each resource independently: a slow CMS or categories response
+    // must not prevent an already loaded edition from being displayed.
+    await Promise.all([
+      fetchPublicSiteConfig().then((res) => {
+        if (request !== catalogRequest.current) return;
+        setSiteConfig(res.config);
+        setActiveCampaigns(res.campaigns);
+      }).catch(() => { /* Keep the existing site configuration. */ }),
+      fetchPublicProducts(undefined, IS_PRODUCTION_STORE).then((liveProducts) => {
+        if (request !== catalogRequest.current) return;
+        if (IS_PRODUCTION_STORE || liveProducts.length > 0) setProducts(liveProducts);
+        setProductsLoadState('ready');
+      }).catch(() => {
+        if (request === catalogRequest.current) setProductsLoadState('error');
+      }),
+      fetchPublicCategories(IS_PRODUCTION_STORE).then((liveCategories) => {
+        if (request !== catalogRequest.current) return;
+        if (IS_PRODUCTION_STORE || liveCategories.length > 0) setCategories(liveCategories);
+        setCategoriesLoadState('ready');
+      }).catch(() => {
+        if (request === catalogRequest.current) setCategoriesLoadState('error');
+      }),
     ]);
-    setSiteConfig(res.config);
-    setActiveCampaigns(res.campaigns);
-    if (IS_PRODUCTION_STORE || liveProducts.length > 0) setProducts(liveProducts);
-    if (IS_PRODUCTION_STORE || liveCategories.length > 0) setCategories(liveCategories);
   }, []);
 
   useEffect(() => {
-    void refreshSiteConfig().finally(() => setCatalogLoading(false));
+    void refreshSiteConfig();
   }, [refreshSiteConfig]);
 
   const retryCart = useCallback(() => {
-    setCatalogLoading(true);
     setCartRetry((prev) => prev + 1);
-    void refreshSiteConfig().finally(() => setCatalogLoading(false));
+    void refreshSiteConfig();
   }, [refreshSiteConfig]);
 
   useEffect(() => {
@@ -1304,6 +1328,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateCustomerProfile,
       categories,
       products,
+      productsLoadState,
+      categoriesLoadState,
       cart,
       cartChecking,
       cartHasHiddenItems,
@@ -1389,6 +1415,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateCustomerProfile,
       categories,
       products,
+      productsLoadState,
+      categoriesLoadState,
       cart,
       cartChecking,
       cartHasHiddenItems,
