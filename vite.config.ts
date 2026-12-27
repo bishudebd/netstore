@@ -113,6 +113,12 @@ export default defineConfig(() => {
                 url.pathname.endsWith('.pdf'),
               handler: 'NetworkOnly',
             },
+            // Fresh catalogue validation must not turn a stale cached list into a false 404.
+            {
+              urlPattern: ({ url, request }) => request.cache === 'no-store' &&
+                (url.pathname === '/api/products' || url.pathname === '/api/categories'),
+              handler: 'NetworkOnly',
+            },
             // Public catalog metadata only (skip requests with Authorization header)
             {
               urlPattern: ({ url, request }) =>
