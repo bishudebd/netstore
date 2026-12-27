@@ -6,18 +6,35 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { useStore, type CatalogLoadState } from '../context/StoreContext';
 import { discountPercent, formatINR } from '../data/catalog';
 import { ProductCard } from '../components/ProductCard';
 import { ProductCover } from '../components/ProductCover';
 import { AppLink } from '../components/AppLink';
 import { NotFoundPage } from './NotFoundPage';
 
+const CatalogLoadNotice: React.FC<{ state: CatalogLoadState; retry: () => Promise<void>; label: string }> = ({ state, retry, label }) => (
+  <section className="mx-auto max-w-3xl px-4 py-12 sm:py-16 text-center text-[#0B132B] dark:text-[#FAF9F6]" aria-live="polite">
+    {state === 'error' ? (
+      <>
+        <h1 className="text-xl font-semibold">Unable to load {label}</h1>
+        <p className="mt-2 text-sm text-[#64748B] dark:text-[#CBD5E1]">Please check your connection and try again.</p>
+        <button type="button" onClick={() => void retry()} className="mt-4 rounded-md bg-[#E8B73E] px-5 py-2.5 text-sm font-semibold text-[#0B132B]">Try Again</button>
+      </>
+    ) : (
+      <p role="status" className="flex items-center justify-center gap-3 text-sm">
+        <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-[#D4AF37] border-t-transparent" />
+        Loading {label}…
+      </p>
+    )}
+  </section>
+);
+
 export const AllProductsPage: React.FC<{
   categorySlug?: string;
   filter?: 'featured' | 'bestsellers' | 'bundles' | 'free' | 'latest';
 }> = ({ categorySlug, filter }) => {
-  const { products, categories, navigate } = useStore();
+  const { products, categories, navigate, productsLoadState, categoriesLoadState, refreshSiteConfig } = useStore();
   const [sortBy, setSortBy] = useState<'default' | 'latest' | 'price_asc' | 'price_desc'>('default');
   const [selectedLanguage, setSelectedLanguage] = useState<string>('all');
   const [maxPriceRupees, setMaxPriceRupees] = useState<string>('all');
@@ -32,11 +49,6 @@ export const AllProductsPage: React.FC<{
   const matchedCategory = categorySlug
     ? categories.find((c) => c.slug === categorySlug && c.status === 'active')
     : undefined;
-
-  // Return genuine 404 view for nonexistent category URLs instead of redirecting to homepage
-  if (categorySlug && !matchedCategory) {
-    return <NotFoundPage path={`/category/${categorySlug}`} />;
-  }
 
   const selectedCategory = categorySlug || 'all';
 
@@ -68,6 +80,16 @@ export const AllProductsPage: React.FC<{
     }
     return list;
   }, [products, categories, filter, selectedCategory, selectedLanguage, maxPriceRupees, sortBy]);
+
+  // Only a successfully loaded catalogue can establish that a category is missing.
+  // These conditional returns follow all hooks so a direct refresh keeps hook order stable.
+  if (categorySlug && !matchedCategory) {
+    if (categoriesLoadState !== 'ready') return <CatalogLoadNotice state={categoriesLoadState} retry={refreshSiteConfig} label="category" />;
+    return <NotFoundPage path={`/category/${categorySlug}`} />;
+  }
+  if (productsLoadState !== 'ready' && products.length === 0) {
+    return <CatalogLoadNotice state={productsLoadState} retry={refreshSiteConfig} label="study materials" />;
+  }
 
   const heading = matchedCategory
     ? matchedCategory.name
@@ -381,10 +403,11 @@ export const SearchResultsPage: React.FC<{ initialQuery: string }> = ({ initialQ
 };
 
 export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
-  const { products, categories, addToCart, buyNow } = useStore();
+  const { products, categories, addToCart, buyNow, productsLoadState, refreshSiteConfig } = useStore();
 
   const product = products.find((p) => p.slug === slug && p.status === 'published');
   if (!product) {
+    if (productsLoadState !== 'ready') return <CatalogLoadNotice state={productsLoadState} retry={refreshSiteConfig} label="edition" />;
     return <NotFoundPage path={`/product/${slug}`} />;
   }
 
