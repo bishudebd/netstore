@@ -31,29 +31,33 @@ export async function fetchPublicProducts(params?: {
   search?: string;
   filter?: string;
   sort?: string;
-}): Promise<ExtendedProductRecord[]> {
+}, requireFresh = false): Promise<ExtendedProductRecord[]> {
   try {
     const qs = new URLSearchParams();
     if (params?.category) qs.set('category', params.category);
     if (params?.search) qs.set('search', params.search);
     if (params?.filter) qs.set('filter', params.filter);
     if (params?.sort) qs.set('sort', params.sort);
-    const res = await fetch(`/api/products${qs.toString() ? `?${qs}` : ''}`);
-    if (!res.ok) return [];
+    const res = await fetch(`/api/products${qs.toString() ? `?${qs}` : ''}`, requireFresh ? { cache: 'no-store', signal: AbortSignal.timeout(15000) } : undefined);
+    if (!res.ok) throw new Error('Could not load products.');
     const data = (await res.json()) as { ok?: boolean; products?: ExtendedProductRecord[] };
-    return data.ok && Array.isArray(data.products) ? data.products : [];
-  } catch {
+    if (!data.ok || !Array.isArray(data.products)) throw new Error('Invalid catalogue response.');
+    return data.products;
+  } catch (error) {
+    if (requireFresh) throw error;
     return [];
   }
 }
 
-export async function fetchPublicCategories(): Promise<ExtendedCategoryRecord[]> {
+export async function fetchPublicCategories(requireFresh = false): Promise<ExtendedCategoryRecord[]> {
   try {
-    const res = await fetch('/api/categories');
-    if (!res.ok) return [];
+    const res = await fetch('/api/categories', requireFresh ? { cache: 'no-store', signal: AbortSignal.timeout(15000) } : undefined);
+    if (!res.ok) throw new Error('Could not load categories.');
     const data = (await res.json()) as { ok?: boolean; categories?: ExtendedCategoryRecord[] };
-    return data.ok && Array.isArray(data.categories) ? data.categories : [];
-  } catch {
+    if (!data.ok || !Array.isArray(data.categories)) throw new Error('Invalid category response.');
+    return data.categories;
+  } catch (error) {
+    if (requireFresh) throw error;
     return [];
   }
 }
