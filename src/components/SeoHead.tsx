@@ -21,7 +21,7 @@ function upsertMeta(attr: 'name' | 'property', key: string, content: string): vo
  * canonical link, OpenGraph/Twitter cards, and JSON-LD on every route change.
  */
 export const SeoHead: React.FC = () => {
-  const { route, products, categories, blogArticles } = useStore();
+  const { route, products, categories, blogArticles, productsLoadState, categoriesLoadState } = useStore();
 
   const slug = cmsSlugForRoute(route);
   const [cms, setCms] = useState<{slug:string;page:CmsPageRecord|null}|null>(null);
@@ -33,6 +33,10 @@ export const SeoHead: React.FC = () => {
   },[slug]);
   useEffect(() => {
     if (slug && cms?.slug !== slug) return;
+    // Do not overwrite server-rendered metadata with missing-page metadata
+    // while a valid direct-link catalogue request is still pending or failed.
+    if (route.page === 'product' && productsLoadState !== 'ready' && !products.some(p => p.slug === route.slug && p.status === 'published')) return;
+    if (route.page === 'products' && route.categorySlug && categoriesLoadState !== 'ready' && !categories.some(c => c.slug === route.categorySlug && c.status === 'active')) return;
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://store.netoday.in';
 
     const seoCategories: SeoCategory[] = categories.map((c) => ({
@@ -121,7 +125,7 @@ export const SeoHead: React.FC = () => {
       script.textContent = JSON.stringify(ld);
       document.head.appendChild(script);
     }
-  }, [route, products, categories, blogArticles, slug, cms]);
+  }, [route, products, categories, blogArticles, slug, cms, productsLoadState, categoriesLoadState]);
 
   return null;
 };
