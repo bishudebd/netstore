@@ -187,7 +187,6 @@ export const CheckoutPage: React.FC = () => {
   const [name, setName] = useState(session?.displayName || '');
   const [email, setEmail] = useState(session?.email || '');
   const [phone, setPhone] = useState(session?.phone || '');
-  const [acceptedTerms, setAcceptedTerms] = useState(!IS_PRODUCTION_STORE);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
   const [quote, setQuote] = useState<ServerQuoteResponse | null>(null);
@@ -271,10 +270,6 @@ export const CheckoutPage: React.FC = () => {
     e.preventDefault();
     if (IS_PRODUCTION_STORE && (!session?.emailVerified || !quote || quoteError || quoteLoading)) {
       notify('Sign in with a verified account and wait for the current price.', 'error');
-      return;
-    }
-    if (!acceptedTerms) {
-      notify('Please accept the Terms and Digital Delivery Policy.', 'error');
       return;
     }
     const validPhone = normalizeCheckoutPhone(phone);
@@ -558,17 +553,6 @@ export const CheckoutPage: React.FC = () => {
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 pt-2 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-                <input
-                  type="checkbox"
-                  checked={acceptedTerms}
-                  onChange={(e) => setAcceptedTerms(e.target.checked)}
-                  className="mt-0.5 accent-[#0B132B] dark:accent-[#D4AF37]"
-                />
-                <span>
-                  I accept the Terms &amp; Conditions and Digital Delivery Policy. Purchased PDFs unlock after server-side payment verification.
-                </span>
-              </label>
             </div>
           </div>
 
@@ -637,9 +621,13 @@ export const CheckoutPage: React.FC = () => {
                 </div>
               </div>
 
+              <p id="checkout-terms-notice" className="text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+                By continuing with your order, you agree to our <a href="/terms-and-conditions" target="_blank" rel="noopener noreferrer" className="font-medium underline underline-offset-2">Terms &amp; Conditions</a> and <a href="/delivery-policy" target="_blank" rel="noopener noreferrer" className="font-medium underline underline-offset-2">Digital Delivery Policy</a>. Purchased files unlock after payment verification.
+              </p>
               <button
                 type="submit"
-                disabled={processing || quoteLoading || (IS_PRODUCTION_STORE && (!quote || !!quoteError || !session?.emailVerified || !acceptedTerms))}
+                aria-describedby="checkout-terms-notice"
+                disabled={processing || quoteLoading || (IS_PRODUCTION_STORE && (!quote || !!quoteError || !session?.emailVerified))}
                 className="btn-gold-gradient flex w-full min-h-[48px] items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-bold cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed disabled:shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8C6D14]"
               >
                 <Lock className="h-4 w-4" />
