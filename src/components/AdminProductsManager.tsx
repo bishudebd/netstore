@@ -37,7 +37,7 @@ import {
   importProductPdfFromLink,
 } from '../lib/productApi';
 import { requestAdminPdfPreviewUrl } from './AdminPdfSourcePanel';
-import { hasPdfMagicBytes, MAX_PDF_UPLOAD_BYTES } from '../shared/pdfSource';
+import { hasPdfMagicBytes, hasZipMagicBytes, MAX_PDF_UPLOAD_BYTES } from '../shared/pdfSource';
 import type {
   ExtendedCategoryRecord,
   ExtendedProductRecord,
@@ -237,7 +237,7 @@ export const AdminProductsManager: React.FC = () => {
           notify('Product saved as draft. ' + (published.error || 'Could not publish.'), 'error');
         }
       } else {
-        notify(editing ? 'Product saved as draft. Choose Publish when ready.' : 'Product created as draft. Attach the main PDF, then publish.', 'success');
+        notify(editing ? 'Product saved as draft. Choose Publish when ready.' : 'Product created as draft. Attach the main file, then publish.', 'success');
       }
       setEditing(savedProduct);
       setForm(savedProduct);
@@ -259,8 +259,10 @@ export const AdminProductsManager: React.FC = () => {
     const version=uploadVersion.trim()||(uploadKind==='sample_pdf'||!editing.hasPdfAttached?editing.version||'1.0':'');
     if(!version){notify('Enter a new version number for the replacement main PDF.','error');return;}
     if(!link&&file){
-      if(file.size===0||file.size>MAX_PDF_UPLOAD_BYTES){notify('PDF file must be 25 MB or smaller.','error');return;}
-      if(!hasPdfMagicBytes(new Uint8Array(await file.slice(0,8).arrayBuffer()))){notify('Selected file is not a valid PDF document.','error');return;}
+      if(file.size===0||file.size>MAX_PDF_UPLOAD_BYTES){notify('File must be 25 MB or smaller.','error');return;}
+      const zip=uploadKind==='main_pdf' && /\.zip$/i.test(file.name);
+      const magic=new Uint8Array(await file.slice(0,8).arrayBuffer());
+      if(zip?!hasZipMagicBytes(magic):!hasPdfMagicBytes(magic)){notify(zip?'Selected file is not a valid ZIP archive.':'Selected file is not a valid PDF document.','error');return;}
     }
     setUploading(true);
     setUploadPct(link?null:0);
@@ -269,7 +271,7 @@ export const AdminProductsManager: React.FC = () => {
       const res=link?await importProductPdfFromLink(firebaseUser,editing.id,pdfUrl,pdfName,opts):
         await uploadProductPdfWithProgress(firebaseUser,editing.id,file!,opts);
       if(!res.ok||!res.product){notify(res.error||'PDF attachment failed.','error');return;}
-      notify(`${link?'Imported':'Uploaded'} ${uploadKind==='sample_pdf'?'free sample':'main PDF v'+version} (${res.file?.sizeLabel||'PDF'}). Product saved as draft; publish when ready.`,'success');
+      notify(`${link?'Imported':'Uploaded'} ${uploadKind==='sample_pdf'?'free sample':'main file v'+version} (${res.file?.sizeLabel||'PDF'}). Product saved as draft; publish when ready.`,'success');
       setEditing(res.product);
       setForm(res.product);
       setPdfUrl('');setPdfName('');
@@ -534,7 +536,7 @@ export const AdminProductsManager: React.FC = () => {
                       <div>
                         <p className="mb-1 text-[10px] font-medium text-[#64748B]">Files / Version</p>
                         <p className="font-medium">v{p.version} · {p.fileSize}</p>
-                        <p className="text-[10px] text-[#64748B]">{p.hasPdfAttached ? 'PDF attached' : 'No PDF'}{p.hasSampleAttached ? ' · Sample ✓' : ''}</p>
+                        <p className="text-[10px] text-[#64748B]">{p.hasPdfAttached ? 'File attached' : 'No file'}{p.hasSampleAttached ? ' · Sample ✓' : ''}</p>
                       </div>
                       <div className="col-span-2 lg:col-span-1">
                         <p className="mb-1 text-[10px] font-medium text-[#64748B]">Status</p>
@@ -561,7 +563,7 @@ export const AdminProductsManager: React.FC = () => {
                           </button>
                           <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
                             <button type="button" disabled={actionBusy} onClick={() => openEdit(p, 'files')} className={secondary}>
-                              <FileText className="h-3.5 w-3.5" /> PDF &amp; Sample
+                              <FileText className="h-3.5 w-3.5" /> Files &amp; Sample
                             </button>
                             <button type="button" disabled={actionBusy} onClick={() => handleDuplicate(p)} className={secondary}>
                               <Copy className="h-3.5 w-3.5" /> Duplicate
@@ -607,7 +609,7 @@ export const AdminProductsManager: React.FC = () => {
       <p className="text-[11px] text-[#64748B]">
         {requireVerification
           ? 'Products must be approved in the Verification Centre before publishing.'
-          : 'Attach the main PDF and choose Publish to publish directly as Super Admin.'}
+          : 'Attach the main file and choose Publish to publish directly as Super Admin.'}
       </p>
 
       {/* Professional Tabbed Product Editor Modal */}
@@ -632,7 +634,7 @@ export const AdminProductsManager: React.FC = () => {
               {([
                 ['general', 'General & Exam'],
                 ['pricing', 'Pricing & Access'],
-                ['files', 'PDF & Sample'],
+                ['files', 'Files & Sample'],
                 ['versions', `Versions (${versions.length})`],
                 ['seo', 'SEO & Visibility'],
               ] as [EditorTab, string][]).map(([id, label]) => (
@@ -909,15 +911,15 @@ export const AdminProductsManager: React.FC = () => {
                 <div className="space-y-4">
                   {!editing ? (
                     <div className="border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-4">
-                      Save the product details first, then use Upload PDF or Paste PDF Link. The live first-page sample is automatically derived from the main PDF.
+                      Save the product details first, then use Upload PDF / ZIP or Paste PDF Link. The live first-page sample is automatically derived from the main PDF.
                     </div>
                   ) : (
                     <>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="border border-[#0B132B]/10 p-3 dark:border-white/10">
-                          <p className="font-semibold">Main Paid PDF</p>
+                          <p className="font-semibold">Main Paid File (PDF / ZIP)</p>
                           <p className="mt-1 text-[#64748B]">
-                            {editing.hasPdfAttached ? `${editing.pdfFileName || 'Attached'} · ${editing.fileSize}` : 'No PDF uploaded yet'}
+                            {editing.hasPdfAttached ? `${editing.pdfFileName || 'Attached'} · ${editing.fileSize}` : 'No file uploaded yet'}
                           </p>
                           <button
                             type="button"
@@ -931,9 +933,9 @@ export const AdminProductsManager: React.FC = () => {
                         <div className="border border-[#0B132B]/10 p-3 dark:border-white/10">
                           <p className="font-semibold">Free Sample PDF · Page 1</p>
                           <p className="mt-1 text-[#64748B]">
-                            {IS_PRODUCTION_STORE ? (editing.hasPdfAttached ? 'Automatically generated from the current original PDF (one page only)' : 'Upload the main PDF to enable a first-page preview') : (editing.hasSampleAttached ? `${editing.sampleFileName} · ${editing.sampleSizeLabel}` : 'Sample not yet attached')}
+                            {/\.zip$/i.test(editing.pdfFileName||'') ? 'PDF preview not available for ZIP archives.' : IS_PRODUCTION_STORE ? (editing.hasPdfAttached ? 'Automatically generated from the current original PDF (one page only)' : 'Upload the main PDF to enable a first-page preview') : (editing.hasSampleAttached ? `${editing.sampleFileName} · ${editing.sampleSizeLabel}` : 'Sample not yet attached')}
                           </p>
-                          <a
+                          {!/\.zip$/i.test(editing.pdfFileName||'') && <a
                             href={`/api/products/${encodeURIComponent(editing.id)}/sample`}
                             target="_blank"
                             rel="noopener noreferrer"
@@ -941,7 +943,7 @@ export const AdminProductsManager: React.FC = () => {
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                             <span>Open Public Sample</span>
-                          </a>
+                          </a>}
                         </div>
                       </div>
 
@@ -955,7 +957,7 @@ export const AdminProductsManager: React.FC = () => {
                               onChange={(e) => setUploadKind(e.target.value as 'main_pdf' | 'sample_pdf')}
                               className="w-full border border-[#0B132B]/20 bg-white px-3 py-2 dark:border-white/20 dark:bg-[#0E1833]"
                             >
-                              <option value="main_pdf">Main Private Paid PDF (New Version)</option>
+                              <option value="main_pdf">Main Private Paid File (PDF / ZIP)</option>
                               {!IS_PRODUCTION_STORE && <option value="sample_pdf">Public Free Sample PDF</option>}
                             </select>
                           </div>
@@ -989,7 +991,7 @@ export const AdminProductsManager: React.FC = () => {
                           </>
                         )}
                         <div className="flex flex-wrap gap-2" role="group" aria-label="PDF source">
-                          {([{id:'file',label:'Upload PDF',icon:Upload},{id:'link',label:'Paste PDF Link',icon:Link2}] as const).map(mode=>(
+                          {([{id:'file',label:'Upload PDF / ZIP',icon:Upload},{id:'link',label:'Paste PDF Link',icon:Link2}] as const).map(mode=>(
                             <button key={mode.id} type="button" disabled={uploading} onClick={()=>setPdfMode(mode.id)}
                               aria-pressed={pdfMode===mode.id}
                               className={`inline-flex min-h-10 items-center gap-2 rounded border px-3 py-2 font-semibold disabled:opacity-50 ${pdfMode===mode.id?'border-[#D4AF37] bg-[#0B132B] text-white dark:bg-[#D4AF37] dark:text-[#0B132B]':'border-[#0B132B]/20 bg-white dark:border-white/20 dark:bg-[#0E1833]'}`}>
@@ -1000,8 +1002,8 @@ export const AdminProductsManager: React.FC = () => {
                         {pdfMode==='file'?(
                           <label className="inline-flex items-center gap-2 bg-[#0B132B] px-4 py-2 font-semibold text-[#FAF9F6] hover:bg-[#162440] dark:bg-[#D4AF37] dark:text-[#0B132B] cursor-pointer">
                             <Upload className="h-3.5 w-3.5" />
-                            <span>{uploading?`Uploading ${uploadPct??0}%...`:'Choose PDF (max 25 MB)'}</span>
-                            <input type="file" accept="application/pdf,.pdf" disabled={uploading} className="sr-only"
+                            <span>{uploading?`Uploading ${uploadPct??0}%...`:'Choose PDF or ZIP (max 25 MB)'}</span>
+                            <input type="file" accept={uploadKind==='main_pdf'?'.pdf,.zip,application/pdf,application/zip,application/x-zip-compressed':'.pdf,application/pdf'} disabled={uploading} className="sr-only"
                               onChange={e=>{void handlePdfAttachment(e.target.files?.[0]||null);e.target.value='';}} />
                           </label>
                         ):(

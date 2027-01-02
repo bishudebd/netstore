@@ -125,7 +125,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
           Sign in to access your editions
         </h1>
         <p className="text-sm leading-relaxed text-[#64748B] dark:text-[#B0BBD0]">
-          View purchased e-books, download watermarked PDFs, print order invoices, and manage support requests.
+          View purchased e-books, download your purchased files, print order invoices, and manage support requests.
         </p>
         <AppLink
           to={{ page: 'login' }}
@@ -418,7 +418,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                           className="flex min-h-[38px] items-center justify-center gap-1.5 bg-[#0B132B] px-4 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:opacity-40 dark:bg-[#D4AF37] dark:text-[#0B132B] whitespace-nowrap shrink-0"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          <span>Download PDF</span>
+                          <span>Download File</span>
                         </button>
                       </div>
                     ))}
@@ -573,7 +573,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                               <img src={coverSrc} alt={ent.productTitle} className="h-14 w-11 shrink-0 rounded object-cover border border-[#0B132B]/10" />
                             ) : (
                               <div className="flex h-14 w-11 shrink-0 items-center justify-center rounded bg-[#071426] text-[10px] font-bold text-[#F9D978]">
-                                PDF
+                                {/^(ZIP)\b/i.test(ent.fileFormat)?'ZIP':'PDF'}
                               </div>
                             )}
                             <div className="min-w-0">
@@ -617,7 +617,7 @@ export const CustomerDashboard: React.FC<{ initialTab?: Tab }> = ({ initialTab =
                               className="flex min-h-[40px] items-center justify-center gap-1.5 bg-[#0B132B] px-5 py-2 text-xs font-semibold text-[#FAF9F6] hover:bg-[#162440] disabled:bg-slate-200 disabled:text-slate-500 dark:bg-[#D4AF37] dark:text-[#0B132B] dark:disabled:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <Download className="h-3.5 w-3.5" />
-                              <span>{ent.revoked ? 'Revoked' : exhausted ? 'Limit Reached' : 'Download PDF'}</span>
+                              <span>{ent.revoked ? 'Revoked' : exhausted ? 'Limit Reached' : 'Download File'}</span>
                             </button>
                           </div>
                         </div>

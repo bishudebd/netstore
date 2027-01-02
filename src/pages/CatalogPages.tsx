@@ -489,18 +489,18 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
               )}
             </div>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-              Price in INR · Private signed PDF delivery ({product.downloadLimit} downloads, {product.accessDurationDays} days access)
+              Price in INR · Private signed file delivery ({product.downloadLimit} downloads, {product.accessDurationDays} days access)
             </p>
 
-            <div className="grid grid-cols-2 gap-2 sm:gap-3">
+            <div className={`grid gap-2 sm:gap-3 ${/^ZIP\b/i.test(product.fileFormat)?'grid-cols-1':'grid-cols-2'}`}>
               <button
                 type="button"
                 onClick={() => buyNow(product.id)}
                 className="btn-gold-gradient flex min-h-[46px] w-full items-center justify-center gap-2 rounded-md px-2 py-3 sm:px-6 text-sm font-bold cursor-pointer"
               >
-                <span>{product.isFree ? 'Get Free PDF' : 'Buy Now'}</span>
+                <span>{product.isFree ? 'Get Free Download' : 'Buy Now'}</span>
               </button>
-              <a
+              {!/^ZIP\b/i.test(product.fileFormat) && <a
                 href={`/api/products/${encodeURIComponent(product.id)}/sample`}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -508,12 +508,12 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
               >
                 <Download className="h-4 w-4 shrink-0" />
                 <span>Sample PDF</span>
-              </a>
+              </a>}
             </div>
 
             <div className="flex items-start gap-2.5 border-t border-[#0B132B]/8 pt-2.5 sm:pt-4 text-xs text-[#64748B] dark:border-white/10 dark:text-[#94A3B8]">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#059669] dark:text-emerald-400" />
-              <span>Preview the original first page for free. {product.isFree ? 'Get the free PDF to access all pages.' : 'Purchase this edition to unlock the complete PDF in your library.'}</span>
+              <span>{/^ZIP\b/i.test(product.fileFormat) ? 'Secure ZIP download in your library after checkout.' : <>Preview the original first page for free. {product.isFree ? 'Get the free PDF to access all pages.' : 'Purchase this edition to unlock the complete PDF in your library.'}</>}</span>
             </div>
           </div>
 
@@ -596,7 +596,7 @@ export const ProductDetailPage: React.FC<{ slug: string }> = ({ slug }) => {
             </h2>
             <div className="divide-y divide-[#101828]/10 text-sm dark:divide-white/10">
               <div className="py-3 first:pt-0">
-                <p className="font-semibold text-[#101828] dark:text-[#FFFFFF]">How do I download this PDF after purchase?</p>
+                <p className="font-semibold text-[#101828] dark:text-[#FFFFFF]">How do I download this file after purchase?</p>
                 <p className="mt-1 text-xs leading-relaxed text-[#667085] dark:text-[#CBD5E1]">
                   Once payment is verified, your file unlocks immediately in Dashboard → My Downloads with short-lived private signed URLs (valid for 5–10 minutes per request).
                 </p>
