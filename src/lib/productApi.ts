@@ -232,7 +232,7 @@ export async function uploadProductPdfWithProgress(
   }
 ): Promise<{ ok: boolean; file?: ProductFileRecord; product?: ExtendedProductRecord; error?: string }> {
   const headers = await adminHeaders(user, {
-    'Content-Type': 'application/pdf',
+    'Content-Type': opts.kind==='main_pdf' && /\.zip$/i.test(file.name) ? 'application/zip' : 'application/pdf',
     'X-File-Name': file.name,
   });
   const qs = new URLSearchParams({
