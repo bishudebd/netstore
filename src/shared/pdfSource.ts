@@ -144,6 +144,10 @@ export function maskExternalPdfUrl(raw: string): string {
   }
 }
 
+export function hasZipMagicBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
 export const MAX_PDF_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 
 /** Link imports never store the source URL in the product or expose it to buyers.
@@ -204,14 +208,14 @@ export class PdfImportError extends Error {
 }
 
 /** Enforce the existing 25 MB limit even when Content-Length is missing. */
-export async function readVerifiedPdfBytes(response: Pick<Response,'body'|'headers'>):Promise<Uint8Array<ArrayBuffer>> {
+export async function readVerifiedPdfBytes(response: Pick<Response,'body'|'headers'>, format: 'pdf' | 'zip' = 'pdf'):Promise<Uint8Array<ArrayBuffer>> {
   const contentType=response.headers.get('Content-Type')||'';
   if(/(?:text\/html|application\/json|text\/plain)/i.test(contentType)){
     await response.body?.cancel().catch(()=>{});
     throw new PdfImportError('This link returned a web page, not a PDF. Use a downloadable public PDF link.',415);
   }
   const length=Number(response.headers.get('Content-Length')||0);
-  if(length>MAX_PDF_UPLOAD_BYTES){await response.body?.cancel().catch(()=>{});throw new PdfImportError('PDF must be 25 MB or smaller.',413);}
+  if(length>MAX_PDF_UPLOAD_BYTES){await response.body?.cancel().catch(()=>{});throw new PdfImportError('File must be 25 MB or smaller.',413);}
   if(!response.body)throw new PdfImportError('PDF file is empty.');
   const reader=response.body.getReader(),chunks:Uint8Array[]=[];
   let size=0;
@@ -219,12 +223,12 @@ export async function readVerifiedPdfBytes(response: Pick<Response,'body'|'heade
     while(true){
       const part=await reader.read();if(part.done)break;
       size+=part.value.byteLength;
-      if(size>MAX_PDF_UPLOAD_BYTES){await reader.cancel().catch(()=>{});throw new PdfImportError('PDF must be 25 MB or smaller.',413);}
+      if(size>MAX_PDF_UPLOAD_BYTES){await reader.cancel().catch(()=>{});throw new PdfImportError('File must be 25 MB or smaller.',413);}
       chunks.push(part.value);
     }
   } finally {reader.releaseLock();}
   const bytes=new Uint8Array(size);let offset=0;
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
-  if(!hasPdfMagicBytes(bytes))throw new PdfImportError('The source is not a valid PDF document.',415);
+  if(format === 'zip' ? !hasZipMagicBytes(bytes) : !hasPdfMagicBytes(bytes))throw new PdfImportError(format === 'zip' ? 'The source is not a valid ZIP archive.' : 'The source is not a valid PDF document.',415);
   return bytes;
 }
